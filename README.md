@@ -4,12 +4,15 @@ Course material: 3 lectures and 4 labs on Linux networking, virtualization (KVM,
 
 ## Slides
 
-One Beamer deck for the whole course, in `slides/`, using the IRIT template (16:9).
+Three Beamer decks, one per lecture, in `slides/`, using the IRIT template (16:9). They share the same sections, styles and bibliography.
 
-- `virtualized-communications.tex`: main file (title, order of the sections, references)
-- `sections/`: one file per section; Part I = Lectures 1-2, Part II = Lecture 3
+- `lecture1.tex`: Lecture 1, Linux and virtualization fundamentals (sections 00-05)
+- `lecture2.tex`: Lecture 2, virtual networking from virtio to VXLAN (sections 06-10)
+- `lecture3.tex`: Lecture 3, overlays and Kubernetes networking (sections 11-15)
+- `preamble.tex`: settings shared by the three lectures (style, author, date)
+- `sections/`: one file per section
 - `vcstyle.sty`: shared diagram styles (TikZ), code listing style, helper macros
 - `iritslides.cls`: trimmed IRIT class
 - `references.bib`: bibliography
 
-Build in `slides/`: `pdflatex`, `bibtex`, then `pdflatex` twice (or `latexmk -pdf`, or open the project in Overleaf). It compiles with no warnings and no overfull or underfull boxes; please keep it that way.
+Build one lecture in `slides/`: `pdflatex lectureN`, `bibtex lectureN`, then `pdflatex lectureN` twice (or `latexmk -pdf lectureN.tex`). In Overleaf, choose the lecture to compile under Menu > Settings > Main document. It compiles with no warnings and no overfull or underfull boxes; please keep it that way.
