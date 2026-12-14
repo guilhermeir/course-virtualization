@@ -1,0 +1,55 @@
+\documentclass[aspectratio=169]{iritslides}
+
+\title[Virtualized Communications]{Virtualized Communications}
+\author[G.~Iecker Ricardo]{%
+  Guilherme Iecker Ricardo%
+  \texorpdfstring{\\ \shortSignatureIRIT}{}}
+\date{2026--2027}
+
+\begin{document}
+
+%% The cover slide is added automatically by the class.
+
+\begin{frame}{Syllabus}
+  \footnotesize
+  \begin{columns}[T,onlytextwidth]
+    \begin{column}{0.485\textwidth}
+      \begin{block}{Lectures 1--2 \hfill 4\,h}
+        \begin{itemize}\setlength{\itemsep}{0pt}
+          \item Linux networking and netfilter
+          \item Namespaces, veth pairs, bridges
+          \item Containers vs.\ virtual machines
+          \item Hypervisors, KVM and QEMU
+          \item virtio rings, notifications, vhost
+          \item A first look at VXLAN
+        \end{itemize}
+      \end{block}
+      \begin{block}{Lecture 3 \hfill 2\,h}
+        \begin{itemize}\setlength{\itemsep}{0pt}
+          \item Overlay networks in depth
+          \item The Kubernetes networking model
+          \item CNI, Services, kube-proxy
+        \end{itemize}
+      \end{block}
+    \end{column}
+    \begin{column}{0.485\textwidth}
+      \begin{block}{Labs 1--2 \hfill 4\,h}
+        \begin{itemize}\setlength{\itemsep}{0pt}
+          \item A QEMU/KVM VM on tap and a bridge
+          \item Emulated NIC vs.\ virtio vs.\ vhost-net
+          \item Two VMs on one host with Open vSwitch
+          \item Two hosts joined by VXLAN
+        \end{itemize}
+      \end{block}
+      \begin{block}{Labs 3--4 \hfill 4\,h}
+        \begin{itemize}\setlength{\itemsep}{0pt}
+          \item A two-node Kubernetes cluster
+          \item A pod's packet: veth, bridge, VXLAN
+          \item Following a Service through iptables
+        \end{itemize}
+      \end{block}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\end{document}
