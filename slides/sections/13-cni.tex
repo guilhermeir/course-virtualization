@@ -1,0 +1,166 @@
+%% ================================================================
+\sectionFrame[CNI]{CNI}{How a pod gets its network}
+%% ================================================================
+
+\begin{frame}{The Container Network Interface}
+  \begin{columns}[c,onlytextwidth]
+    \begin{column}{0.48\textwidth}
+      \begin{itemize}
+        \item \alert{CNI}~\cite{cnispec}: how a container runtime asks a \alert{plugin} to connect a network namespace to a network.
+        \item A plugin is an \alert{executable} in \cmd{/opt/cni/bin}, run with:
+        \begin{itemize}
+          \item variables \cmd{CNI\_COMMAND} (\cmd{ADD}, \cmd{DEL}, \cmd{CHECK}, \dots), \cmd{CNI\_NETNS}, \cmd{CNI\_IFNAME};
+          \item the JSON configuration from \cmd{/etc/cni/net.d} on standard input.
+        \end{itemize}
+        \item It answers in JSON: interfaces, IP addresses, routes.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.49\textwidth}
+      \centering
+      \begin{tikzpicture}[node distance=2.5mm]
+        \node[ubox, text width=42mm] (k) {kubelet: ``start pod web-1''};
+        \node[ubox, text width=42mm, below=of k] (r) {runtime (containerd): creates the pod's network namespace (pause)};
+        \node[ybox, text width=42mm, below=of r] (p) {CNI plugin, \cmd{ADD}: creates a veth pair, attaches it to the bridge, allocates an IP (IPAM), sets routes};
+        \node[ubox, text width=42mm, below=of p] (res) {result: pod IP 10.244.1.5, reported to the API server};
+        \draw[arr] (k) -- (r); \draw[arr] (r) -- (p); \draw[arr] (p) -- (res);
+      \end{tikzpicture}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{A CNI configuration}
+  \begin{columns}[c,onlytextwidth]
+    \begin{column}{0.5\textwidth}
+\begin{lstlisting}
+{
+  "cniVersion": "1.0.0",
+  "name": "podnet",
+  "type": "bridge",
+  "bridge": "cni0",
+  "isGateway": true,
+  "ipMasq": true,
+  "ipam": {
+    "type": "host-local",
+    "subnet": "10.244.1.0/24",
+    "routes": [ { "dst": "0.0.0.0/0" } ]
+  }
+}
+\end{lstlisting}
+    \end{column}
+    \begin{column}{0.47\textwidth}
+      \begin{itemize}
+        \item \cmd{type}: the plugin to run, here the reference \cmd{bridge} plugin.
+        \item \cmd{bridge}, \cmd{isGateway}: create \cmd{cni0} and give it the gateway address of the subnet.
+        \item \cmd{ipMasq}: add a MASQUERADE rule for traffic leaving the pod network.
+        \item \cmd{ipam}: a second plugin that allocates addresses; \cmd{host-local} keeps them in files on the node.
+      \end{itemize}
+      \smallskip
+      \small This is your first lab, written as JSON. Flannel generates such a configuration on each node with that node's subnet, and delegates to the \cmd{bridge} plugin.
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Flannel with the VXLAN backend}
+  \begin{columns}[c,onlytextwidth]
+    \begin{column}{0.46\textwidth}
+      \small
+      \begin{itemize}
+        \item \alert{Flannel}~\cite{flannel} is one of the simplest CNI solutions. A daemon, \cmd{flanneld}, runs on every node.
+        \item Each node owns a pod subnet (e.g.\ node 1: 10.244.1.0/24, node 2: 10.244.2.0/24).
+        \item \cmd{flanneld} creates a VXLAN device \cmd{flannel.1} (VNI 1, UDP port 8472).
+        \item It watches the nodes in the Kubernetes API, and for each other node it writes: a \alert{route} to its subnet, a \alert{neighbour} entry and an \alert{FDB} entry.
+        \item \alert{No flooding, no learning}: flanneld is the control plane.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.51\textwidth}
+      \centering
+      \begin{tikzpicture}
+        \foreach \x/\n/\s/\u in {-1.75/1/1/192.168.0.11, 1.75/2/2/192.168.0.12} {
+          \node[solidregion, fill=vcLightBlue!40, minimum width=32mm, minimum height=47mm] (n\n) at (\x,0) {};
+          \node[rlbl, anchor=north west] at (n\n.north west) {node \n};
+          \node[gbox, font=\tiny] (p\n) at (\x,1.6) {pod 10.244.\s.5};
+          \node[kbox, fill=vcYellow, font=\tiny] (b\n) at (\x,0.85) {cni0 10.244.\s.1};
+          \node[kbox, fill=iritOrange, text=white, font=\tiny] (r\n) at (\x,0.15) {routing table};
+          \node[kbox, fill=vcYellow, font=\tiny] (f\n) at (\x,-0.55) {flannel.1 (VTEP)};
+          \node[pbox, font=\tiny] (e\n) at (\x,-1.3) {eth0 \u};
+          \draw[link] (p\n) -- node[right, font=\tiny] {veth} (b\n); \draw[link] (b\n) -- (r\n); \draw[link] (r\n) -- (f\n); \draw[link] (f\n) -- (e\n);
+        }
+        \node[ubox, font=\tiny] at (-1.75,-1.95) {flanneld};
+        \node[ubox, font=\tiny] at (1.75,-1.95) {flanneld};
+        \draw[link, line width=1.4pt] (e1) -- node[above, font=\tiny] {network} (e2);
+      \end{tikzpicture}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{What flanneld writes on node 1}
+\begin{lstlisting}[basicstyle=\ttfamily\footnotesize]
+$ ip -d link show flannel.1
+flannel.1: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1450 ...
+    vxlan id 1 local 192.168.0.11 dev eth0 srcport 0 0 dstport 8472 nolearning ...
+
+$ ip route | grep flannel.1
+10.244.2.0/24 via 10.244.2.0 dev flannel.1 onlink      # (1) route to node 2's pods
+
+$ ip neigh show dev flannel.1
+10.244.2.0 lladdr 6e:1f:0a:3c:9b:22 PERMANENT          # (2) node 2's flannel.1 MAC
+
+$ bridge fdb show dev flannel.1
+6e:1f:0a:3c:9b:22 dst 192.168.0.12 self permanent      # (3) that MAC is behind node 2
+\end{lstlisting}
+  \small
+  \begin{enumerate}
+    \item To reach 10.244.2.0/24, send through \cmd{flannel.1}, to the next hop 10.244.2.0 (node 2's VTEP address).
+    \item The MAC of that next hop: no ARP needed.
+    \item Where to send frames for that MAC: VXLAN to node 2's real address. Compare with the Linux VTEP slide.
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}{Pod to pod across nodes, hop by hop}
+  \centering
+  \begin{tikzpicture}
+    \tikzset{h/.style={box, font=\tiny, minimum width=17mm, minimum height=5mm}}
+    \node[h, fill=vcLightGreen] (a) at (0,1.8) {pod A eth0};
+    \node[h, fill=vcLightBlue] (va) at (0,1.0) {veth};
+    \node[h, fill=vcYellow] (ca) at (0,0.2) {cni0};
+    \node[h, fill=iritOrange, text=white] (ra) at (0,-0.6) {route};
+    \node[h, fill=vcYellow] (fa) at (2.3,-0.6) {flannel.1};
+    \node[h, fill=vcLightPurple] (ea) at (4.6,-0.6) {eth0};
+    \node[h, fill=vcLightPurple] (eb) at (7.0,-0.6) {eth0};
+    \node[h, fill=vcYellow] (fb) at (9.3,-0.6) {flannel.1};
+    \node[h, fill=iritOrange, text=white] (rb) at (11.6,-0.6) {route};
+    \node[h, fill=vcYellow] (cb) at (11.6,0.2) {cni0};
+    \node[h, fill=vcLightBlue] (vb) at (11.6,1.0) {veth};
+    \node[h, fill=vcLightGreen] (b) at (11.6,1.8) {pod B eth0};
+    \draw[pkt] (a) -- (va); \draw[pkt] (va) -- (ca); \draw[pkt] (ca) -- (ra); \draw[pkt] (ra) -- (fa); \draw[pkt] (fa) -- (ea);
+    \draw[pkt] (ea) -- node[below, font=\tiny, text=iritBlue] {underlay} (eb);
+    \draw[pkt] (eb) -- (fb); \draw[pkt] (fb) -- (rb); \draw[pkt] (rb) -- (cb); \draw[pkt] (cb) -- (vb); \draw[pkt] (vb) -- (b);
+    \begin{scope}[on background layer]
+      \node[region, fill=vcLightBlue!25, fit=(a)(fa)(ea), inner sep=2mm] (n1) {};
+      \node[region, fill=vcLightBlue!25, fit=(b)(fb)(eb), inner sep=2mm] (n2) {};
+    \end{scope}
+    \node[rlbl, anchor=south west] at (n1.north west) {node 1 (pods 10.244.1.0/24)};
+    \node[rlbl, anchor=south east] at (n2.north east) {node 2 (pods 10.244.2.0/24)};
+    \node[font=\tiny, align=center] at (2.9,1.1) {\colorbox{vcLightGreen}{10.244.1.5 $\to$ 10.244.2.7}\\pod addresses, never NATed};
+    \node[font=\tiny, anchor=north, align=center] at (5.8,-1.3) {
+      \colorbox{vcLightBlue}{192.168.0.11 $\to$ 192.168.0.12, UDP 8472}\ \colorbox{vcYellow}{VNI 1}\ \colorbox{vcLightGreen}{10.244.1.5 $\to$ 10.244.2.7}};
+  \end{tikzpicture}
+  \par\medskip\small
+  Bridge, veth, routing table, VXLAN: every component has been seen before. Only the configuration is automatic.
+\end{frame}
+
+\begin{frame}{Other CNI plugins}
+  \footnotesize
+  \begin{tabular}{@{}L{0.15\textwidth}L{0.44\textwidth}L{0.33\textwidth}@{}}
+    \toprule
+    \textbf{Plugin} & \textbf{Between nodes} & \textbf{Notable} \\
+    \midrule
+    Flannel & VXLAN overlay, or plain routes (host-gw) & simple; no network policies \\
+    Calico & \hl{routing}: nodes announce pod routes with BGP; IP-in-IP or VXLAN if the network is not flat & policies with iptables, nftables or eBPF \\
+    Cilium & VXLAN, Geneve, or native routing & \hl{eBPF} data path; can replace kube-proxy \\
+    Cloud CNIs & pods get addresses \hl{from the cloud network} (AWS VPC CNI, Azure CNI) & no overlay in the cluster \\
+    \bottomrule
+  \end{tabular}
+  \bigskip
+  \takeaway{Overlay or routing: the same choice as Exercise 4 (VXLAN) versus solution 3b (routes between hosts), now made by a plugin.}
+\end{frame}

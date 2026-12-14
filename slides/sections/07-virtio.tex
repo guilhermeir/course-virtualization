@@ -1,0 +1,279 @@
+%% ================================================================
+\sectionFrame[virtio]{virtio}{Descriptor rings and notifications}
+%% ================================================================
+
+\begin{frame}{Para-virtualized I/O: virtio}
+  \begin{columns}[c,onlytextwidth]
+    \begin{column}{0.55\textwidth}
+      \begin{itemize}
+        \item Instead of imitating real hardware, give the guest a device \alert{designed for virtual machines}, and a driver that knows it~\cite{russell2008}.
+        \item Guest and host exchange data through \alert{shared memory} (the guest's RAM): no register access per packet.
+        \item Work is \alert{batched}: one notification can cover many packets.
+        \item One standard for many device types: network, block, console, SCSI, GPU, file system, \dots~\cite{virtio12}
+        \item Drivers ship with Linux (\cmd{virtio\_net}), FreeBSD, and are available for Windows.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.42\textwidth}
+      \centering
+      \begin{tikzpicture}[node distance=1.5mm]
+        \node[gbox, minimum width=40mm] (drv) {\textbf{front end}: \cmd{virtio\_net} driver};
+        \node[lbl, above=0.5mm of drv] {guest kernel};
+        \node[ybox, minimum width=40mm, minimum height=9mm, below=4mm of drv] (vq) {\textbf{virtqueues}\\in guest memory};
+        \node[kbox, minimum width=40mm, below=4mm of vq] (tr) {transport: PCI (most common)};
+        \node[ubox, minimum width=40mm, below=4mm of tr] (dev) {\textbf{back end}: QEMU or vhost};
+        \node[lbl, below=0.5mm of dev] {host};
+        \draw[arr, <->] (drv) -- (vq); \draw[arr, <->] (vq) -- (tr); \draw[arr, <->] (tr) -- (dev);
+      \end{tikzpicture}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{virtio-net in one picture}
+  \centering
+  \begin{tikzpicture}
+    \node[region, fill=vcLightGreen!50, minimum width=66mm, minimum height=28mm] (g) at (-3.1,0) {};
+    \node[rlbl, anchor=north west] at (g.north west) {guest};
+    \node[gbox, text width=18mm] (drv) at (-5.0,0.0) {\cmd{virtio\_net}\\driver};
+    \node[ybox, minimum width=22mm] (tx) at (-1.6,0.55) {transmitq};
+    \node[ybox, minimum width=22mm] (rx) at (-1.6,-0.25) {receiveq};
+    \node[ybox, minimum width=22mm, fill=white] (cq) at (-1.6,-0.95) {controlq};
+    \draw[pkt] (drv.east |- tx) -- (tx);
+    \draw[pkt] (rx) -- (drv.east |- rx);
+    \node[region, fill=vcLightBlue!60, minimum width=40mm, minimum height=28mm] (h) at (3.0,0) {};
+    \node[rlbl, anchor=north west] at (h.north west) {host};
+    \node[ubox, text width=26mm] (be) at (3.0,0.15) {virtio-net device\\(QEMU or vhost)};
+    \node[kbox, fill=vcYellow] (tap) at (3.0,-0.9) {tap0};
+    \draw[pkt] (tx.east) -- (be.west |- tx.east);
+    \draw[pkt] (be.west |- rx.east) -- (rx.east);
+    \draw[arr, <->] (be) -- (tap);
+  \end{tikzpicture}
+  \vfill
+  \begin{itemize}
+    \item A virtio-net device has at least one \alert{transmit queue} and one \alert{receive queue} (several pairs with multiqueue, typically one per vCPU), plus an optional control queue.
+    \item Each packet is preceded by a small \cmd{virtio\_net\_hdr} carrying checksum and segmentation offload information: a 64\,KB TCP segment can cross the guest/host boundary in one piece.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{A virtqueue: three areas in guest memory}
+  \centering
+  \begin{tikzpicture}[every node/.style={font=\tiny}]
+    \tikzset{cell/.style={draw=iritBlue, minimum height=4mm, inner sep=1pt, fill=white}}
+    % descriptor table
+    \node[rlbl] at (0,2.45) {Descriptor table};
+    \node[font=\tiny, text=vcMid] at (0,2.15) {written by the driver};
+    \foreach \i/\a/\l/\f in {0/0x7f10000/1514/WRITE,1/0x7f10800/1514/WRITE,2/0x7f11000/1514/WRITE,3/-/-/-} {
+      \node[cell, minimum width=6mm] (n\i) at (-1.65,1.5-\i*0.45) {\i};
+      \node[cell, minimum width=17mm, right=0pt of n\i] (a\i) {\a};
+      \node[cell, minimum width=9mm, right=0pt of a\i] (l\i) {\l};
+      \node[cell, minimum width=10mm, right=0pt of l\i] (f\i) {\f};
+    }
+    \node[above=0pt of a0, font=\tiny\bfseries] {addr};
+    \node[above=0pt of l0, font=\tiny\bfseries] {len};
+    \node[above=0pt of f0, font=\tiny\bfseries] {flags};
+    \node[font=\tiny, text=vcMid] at (0,-0.35) {(also a \cmd{next} field to chain descriptors)};
+    % available ring
+    \node[rlbl] at (5.0,2.45) {Available ring};
+    \node[font=\tiny, text=vcMid] at (5.0,2.15) {written by the \alert{driver} (guest)};
+    \node[cell, fill=vcYellow, minimum width=22mm] at (5.0,1.5) {idx = 3};
+    \foreach \i/\v in {0/0,1/1,2/2,3/ } \node[cell, minimum width=7mm] (av\i) at (4.25+\i*0.5,1.0) {\v};
+    \node[font=\tiny, text width=28mm, align=center] at (5.0,0.45) {``descriptors 0, 1, 2 are ready for you''};
+    % used ring
+    \node[rlbl] at (9.4,2.45) {Used ring};
+    \node[font=\tiny, text=vcMid] at (9.4,2.15) {written by the \alert{device} (host)};
+    \node[cell, fill=vcYellow, minimum width=26mm] at (9.4,1.5) {idx = 1};
+    \node[cell, minimum width=13mm] at (8.75,1.0) {id 0, len 98};
+    \node[cell, minimum width=13mm] at (10.05,1.0) {};
+    \node[font=\tiny, text width=28mm, align=center] at (9.4,0.45) {``I am done with descriptor 0: I wrote 98 bytes in it''};
+  \end{tikzpicture}
+  \vfill
+  \begin{itemize}
+    \item The \alert{descriptor table} describes buffers: guest-physical address, length, flags (\cmd{WRITE}: the device writes into it, as for receive; \cmd{NEXT}: chained).
+    \item The \alert{available ring}: driver $\to$ device, ``here are buffers''. The \alert{used ring}: device $\to$ driver, ``I am done with these''.
+    \item Each ring has a \alert{single writer}: no locks are needed, only memory barriers.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{The indices: who has consumed what}
+  \begin{columns}[c,onlytextwidth]
+    \begin{column}{0.5\textwidth}
+      \small
+      \begin{itemize}
+        \item \alert{Shared}, free-running 16-bit counters (slot = \cmd{idx mod size}):
+        \begin{itemize}
+          \item \cmd{avail.idx}, written by the driver;
+          \item \cmd{used.idx}, written by the device.
+        \end{itemize}
+        \item \alert{Private}, one per side:
+        \begin{itemize}
+          \item device: \cmd{last\_avail\_idx}, how far it has read;
+          \item driver: \cmd{last\_used\_idx}, how far it has read.
+        \end{itemize}
+        \item New work for the device: \cmd{avail.idx - last\_avail\_idx}.
+        \item New completions for the driver: \cmd{used.idx - last\_used\_idx}.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.47\textwidth}
+      \centering
+      \begin{tikzpicture}
+        \foreach \i in {0,...,15} {
+          \pgfmathsetmacro{\a}{90-\i*22.5}
+          \pgfmathsetmacro{\b}{90-(\i+1)*22.5}
+          \ifnum\i<4 \def\c{vcLightGreen}\else\ifnum\i<9 \def\c{vcLightOrange}\else\def\c{white}\fi\fi
+          \fill[\c, draw=iritBlue] (\a:1.0) arc (\a:\b:1.0) -- (\b:1.6) arc (\b:\a:1.6) -- cycle;
+        }
+        \draw[arr, line width=1pt] (90:2.1) -- (90:1.65);
+        \node[above, font=\tiny, align=center] at (90:2.1) {driver's \cmd{last\_used\_idx}};
+        \draw[arr, line width=1pt] (0:2.1) -- (0:1.65);
+        \node[right, font=\tiny, align=left] at (0:2.1) {\cmd{used.idx} /\\device's \cmd{last\_avail\_idx}};
+        \draw[arr, line width=1pt] (-112.5:2.1) -- (-112.5:1.65);
+        \node[below, font=\tiny, align=center] at (-112.5:2.1) {\cmd{avail.idx}};
+        \node[font=\tiny, align=center] at (0,0) {buffers,\\in order};
+        \node[font=\tiny, anchor=west, align=left] at (1.7,-1.2) {\tikz\fill[vcLightGreen, draw=iritBlue] (0,0) rectangle (2mm,2mm); used, not yet\\\phantom{xx}seen by the driver};
+        \node[font=\tiny, anchor=west, align=left] at (1.7,-1.75) {\tikz\fill[vcLightOrange, draw=iritBlue] (0,0) rectangle (2mm,2mm); available, not yet\\\phantom{xx}taken by the device};
+      \end{tikzpicture}
+      \par\scriptsize Simplified: here the device has used everything it took.
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Receiving a packet, step by step}
+  \centering
+  \begin{tikzpicture}
+    \tikzset{sm/.style={stepc, font=\tiny\bfseries}}
+    \node[region, fill=vcLightGreen!50, minimum width=62mm, minimum height=30mm] (g) at (-3.2,0) {};
+    \node[rlbl, anchor=north west] at (g.north west) {guest};
+    \node[gbox] (drv) at (-4.6,0.75) {driver (NAPI)};
+    \node[ybox, minimum width=20mm] (av) at (-4.6,-0.55) {available ring};
+    \node[ybox, minimum width=18mm] (us) at (-1.4,0.75) {used ring};
+    \node[gbox, fill=white, minimum width=24mm] (buf) at (-1.4,-0.55) {receive buffers};
+    \node[region, fill=vcLightBlue!60, minimum width=36mm, minimum height=30mm] (h) at (2.7,0) {};
+    \node[rlbl, anchor=north west] at (h.north west) {host};
+    \node[ubox] (dev) at (2.7,0.1) {virtio-net device};
+    \node[kbox, fill=vcYellow] (tap) at (2.7,-0.95) {tap0};
+    \draw[arr] (drv) -- node[sm, left=1mm] {1} (av);
+    \draw[arr] (tap) -- node[sm, right=1mm] {2} (dev);
+    \draw[arr] (av.south) -- ++(0,-0.35) -| node[sm, pos=0.3] {3} ([xshift=-7mm]dev.south);
+    \draw[pkt] (dev.west |- buf) -- node[sm, above=0.5mm] {4} (buf);
+    \draw[arr] (dev.north west) -- node[sm, above=0.5mm] {5} (us.east);
+    \draw[arr, vcGreen, line width=1pt] (dev.north) -- ++(0,0.85) -| node[sm, pos=0.35] {6} (drv.north);
+  \end{tikzpicture}
+  \par\medskip\scriptsize
+  \begin{tabular}{@{}L{0.48\textwidth}L{0.48\textwidth}@{}}
+    \stepmark{1} In advance, the driver posts empty buffers in the available ring. &
+    \stepmark{4} It copies the frame into that buffer, in guest memory. \\
+    \stepmark{2} A frame for the VM arrives on \cmd{tap0}. &
+    \stepmark{5} It writes the buffer's id and length in the used ring. \\
+    \stepmark{3} The device takes the next available buffer. &
+    \stepmark{6} It sends a virtual interrupt; the driver processes the used entries and posts new empty buffers. \\
+  \end{tabular}
+\end{frame}
+
+\begin{frame}{Sending a packet, step by step}
+  \centering
+  \begin{tikzpicture}
+    \tikzset{sm/.style={stepc, font=\tiny\bfseries}}
+    \node[region, fill=vcLightGreen!50, minimum width=62mm, minimum height=30mm] (g) at (-3.2,0) {};
+    \node[rlbl, anchor=north west] at (g.north west) {guest};
+    \node[gbox] (drv) at (-4.6,0.75) {driver};
+    \node[ybox, minimum width=20mm] (av) at (-4.6,-0.55) {available ring};
+    \node[ybox, minimum width=18mm] (us) at (-1.4,0.75) {used ring};
+    \node[gbox, fill=white, minimum width=24mm] (buf) at (-1.4,-0.55) {hdr + frame};
+    \node[region, fill=vcLightBlue!60, minimum width=36mm, minimum height=30mm] (h) at (2.7,0) {};
+    \node[rlbl, anchor=north west] at (h.north west) {host};
+    \node[ubox] (dev) at (2.7,0.1) {virtio-net device};
+    \node[kbox, fill=vcYellow] (tap) at (2.7,-0.95) {tap0};
+    \draw[arr] (drv) -- node[sm, left=1mm] {1} (av);
+    \draw[arr, iritOrange, line width=1pt] (drv.north) -- ++(0,0.42) -| node[sm, pos=0.35] {2} (dev.north);
+    \draw[pkt] (buf) -- node[sm, above=0.5mm] {3} (dev.west |- buf);
+    \draw[arr] (dev) -- node[sm, right=1mm] {4} (tap);
+    \draw[arr] (dev.north west) -- node[sm, above=0.5mm] {5} (us.east);
+  \end{tikzpicture}
+  \par\medskip\scriptsize
+  \begin{tabular}{@{}L{0.48\textwidth}L{0.48\textwidth}@{}}
+    \stepmark{1} The driver writes the frame in a buffer and adds its descriptor to the available ring. &
+    \stepmark{4} It hands the frame to \cmd{tap0}: it is now in the host's network stack. \\
+    \stepmark{2} It \alert{kicks} the device, unless the device said it does not need it. &
+    \stepmark{5} It returns the descriptor in the used ring. The driver frees the buffer later, often without waiting for an interrupt. \\
+    \stepmark{3} The device reads the descriptor and the frame from guest memory. & \\
+  \end{tabular}
+\end{frame}
+
+\begin{frame}{Notifications: the virtual interrupts}
+  \begin{columns}[c,onlytextwidth]
+    \begin{column}{0.47\textwidth}
+      \small
+      \textbf{Driver $\to$ device} (kick)
+      \begin{itemize}
+        \item The driver writes to a \alert{notify register}: a VM exit.
+        \item \alert{ioeventfd}: KVM turns the write into an event on a file descriptor and resumes the guest, without exiting to QEMU.
+      \end{itemize}
+      \textbf{Device $\to$ driver} (interrupt)
+      \begin{itemize}
+        \item A \alert{virtual interrupt}, usually one MSI-X vector per queue.
+        \item \alert{irqfd}: a host thread writes to a file descriptor and KVM injects the interrupt.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.5\textwidth}
+      \centering
+      \begin{tikzpicture}
+        \node[gbox, minimum width=50mm] (g) at (0,2) {guest: \cmd{virtio\_net} driver};
+        \node[kbox, minimum width=50mm] (k) at (0,0.6) {KVM};
+        \node[ubox, minimum width=50mm] (b) at (0,-0.8) {back end (QEMU thread or vhost)};
+        \draw[pkt] (-1.3,1.75) -- node[left, font=\tiny, text=iritBlue, align=right] {kick: write\\notify register} (-1.3,0.85);
+        \draw[pkt] (-1.3,0.35) -- node[left, font=\tiny, text=iritBlue] {ioeventfd} (-1.3,-0.55);
+        \draw[pkt, vcGreen] (1.3,-0.55) -- node[right, font=\tiny, text=iritBlue] {irqfd} (1.3,0.35);
+        \draw[pkt, vcGreen] (1.3,0.85) -- node[right, font=\tiny, text=iritBlue, align=left] {inject\\interrupt} (1.3,1.75);
+      \end{tikzpicture}
+    \end{column}
+  \end{columns}
+  \vfill
+  \takeaway{Data moves through shared memory, which is cheap. Notifications are the expensive part.}
+\end{frame}
+
+\begin{frame}{Fewer notifications: suppression and polling}
+  \begin{itemize}
+    \item \alert{Suppression flags}: the device sets a flag in the used ring meaning ``don't kick me, I'm already processing''; the driver sets one in the available ring meaning ``don't interrupt me''.
+    \item \alert{Event index} (\cmd{VIRTIO\_F\_EVENT\_IDX}): more precise, ``notify me only when the index passes $N$''.
+    \item \alert{NAPI} in the guest: on an interrupt, the driver disables further interrupts and \alert{polls} the used ring until it is empty, then re-enables them.
+    \item Under load, one notification covers a whole batch of packets: the cost per packet falls.
+  \end{itemize}
+  \medskip
+  \centering
+  \begin{tikzpicture}
+    \node[rlbl, anchor=east] at (-0.2,0.3) {without suppression};
+    \foreach \i in {0,...,7} { \node[draw=iritBlue, fill=vcLightOrange, minimum size=3.5mm, inner sep=0] at (\i*0.55,0.3) {}; \draw[vcGreen, line width=1pt, ->] (\i*0.55,0.55) -- (\i*0.55,0.85); }
+    \node[font=\tiny, anchor=west] at (4.6,0.3) {8 packets, 8 interrupts};
+    \node[rlbl, anchor=east] at (-0.2,-0.5) {with NAPI};
+    \foreach \i in {0,...,7} { \node[draw=iritBlue, fill=vcLightOrange, minimum size=3.5mm, inner sep=0] at (\i*0.55,-0.5) {}; }
+    \draw[vcGreen, line width=1pt, ->] (0,-0.25) -- (0,0.05);
+    \draw[decorate, decoration={brace, amplitude=3pt, mirror}, vcMid] (-0.1,-0.75) -- (3.95,-0.75) node[midway, below=1mm, font=\tiny] {one interrupt, then polling};
+    \node[font=\tiny, anchor=west] at (4.6,-0.5) {8 packets, 1 interrupt};
+  \end{tikzpicture}
+\end{frame}
+
+\begin{frame}{The packed virtqueue}
+  \begin{columns}[c,onlytextwidth]
+    \begin{column}{0.56\textwidth}
+      \begin{itemize}
+        \item virtio 1.1 added a second layout: the \alert{packed virtqueue}.
+        \item One ring of descriptors instead of three areas. Each descriptor carries \alert{AVAIL} and \alert{USED} flag bits; a \alert{wrap counter} tells which lap of the ring the flags refer to.
+        \item The driver makes a descriptor available by setting its flags; the device marks it used by writing back into the same slot.
+        \item Fewer cache misses per packet, and easier to implement in \alert{hardware}: some NICs expose virtio queues directly.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.41\textwidth}
+      \centering
+      \begin{tikzpicture}
+        \tikzset{cell/.style={draw=iritBlue, minimum height=5mm, minimum width=6mm, inner sep=0pt, font=\tiny}}
+        \node[rlbl] at (2.0,0.9) {one ring, 8 descriptors};
+        \foreach \i in {0,...,7} {
+          \ifnum\i<3 \def\c{vcLightGreen}\def\t{U}\else\ifnum\i<6 \def\c{vcLightOrange}\def\t{A}\else\def\c{white}\def\t{}\fi\fi
+          \node[cell, fill=\c] at (\i*0.6-0.1,0.3) {\t};
+        }
+        \node[font=\tiny, anchor=west, align=left] at (-0.4,-0.45) {\tikz\fill[vcLightGreen, draw=iritBlue] (0,0) rectangle (2mm,2mm); U: used, written back by the device};
+        \node[font=\tiny, anchor=west, align=left] at (-0.4,-0.85) {\tikz\fill[vcLightOrange, draw=iritBlue] (0,0) rectangle (2mm,2mm); A: available, made ready by the driver};
+        \node[font=\tiny, anchor=west, align=left] at (-0.4,-1.25) {\tikz\fill[white, draw=iritBlue] (0,0) rectangle (2mm,2mm); free, owned by the driver};
+      \end{tikzpicture}
+    \end{column}
+  \end{columns}
+\end{frame}

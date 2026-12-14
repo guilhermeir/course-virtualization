@@ -1,0 +1,184 @@
+%% ================================================================
+\sectionFrame[KVM and QEMU]{KVM and QEMU}{Who does what when a VM runs}
+%% ================================================================
+
+\begin{frame}{KVM: the kernel side}
+  \begin{columns}[c,onlytextwidth]
+    \begin{column}{0.6\textwidth}
+      \begin{itemize}
+        \item \alert{KVM} (Kernel-based Virtual Machine) is part of Linux since 2007~\cite{kivity2007}: modules \cmd{kvm} plus \cmd{kvm\_intel} or \cmd{kvm\_amd}.
+        \item It uses VT-x / AMD-V to run guest code directly on the CPU, and EPT / NPT for guest memory.
+        \item It exposes \cmd{/dev/kvm}: a user-space program creates VMs and virtual CPUs with \cmd{ioctl()} calls.
+        \item It handles the frequent, simple VM exits itself (e.g.\ interrupt controller, timers) and passes the rest, mostly \alert{device I/O}, to user space.
+        \item KVM does \alert{not} emulate disks, NICs or a BIOS: that is QEMU's job.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.37\textwidth}
+      \centering
+      \begin{tikzpicture}[node distance=1mm]
+        \node[ubox, minimum width=36mm] (q) {QEMU (user space)};
+        \node[kbox, fill=vcYellow, minimum width=36mm, below=5mm of q] (d) {\cmd{/dev/kvm}};
+        \node[kbox, minimum width=36mm, below=of d] (k) {\cmd{kvm.ko}, \cmd{kvm\_intel.ko}};
+        \node[pbox, minimum width=36mm, below=of k] (hw) {CPU with VT-x / AMD-V};
+        \draw[arr, <->] (q) -- node[right, font=\tiny] {\cmd{ioctl()}} (d);
+      \end{tikzpicture}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{QEMU: the user-space side}
+  \begin{columns}[c,onlytextwidth]
+    \begin{column}{0.6\textwidth}
+      \begin{itemize}
+        \item \alert{QEMU} is a machine emulator~\cite{bellard2005}. Alone, it can emulate a whole computer in software (TCG), even with a different CPU architecture, but slowly.
+        \item With KVM, QEMU leaves the CPU to KVM and provides everything else:
+        \begin{itemize}
+          \item the machine: firmware (BIOS/UEFI), buses, guest RAM allocation;
+          \item \alert{device models}: disks, \alert{NICs} (e1000, virtio-net), keyboard, display;
+          \item \alert{backends} that connect devices to the host: a file for a disk, a \alert{tap device} for a NIC.
+        \end{itemize}
+        \item Each VM is one ordinary QEMU \alert{process}: \cmd{ps}, \cmd{kill} and \cmd{top} work on it.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.37\textwidth}
+      \centering
+      \begin{tikzpicture}[node distance=1.2mm]
+        \node[gbox, minimum width=34mm] (nic) {virtio-net device model};
+        \node[rlbl, above=0.5mm of nic] {front end (seen by the guest)};
+        \node[box, draw=none, below=of nic] (plus) {$\updownarrow$};
+        \node[kbox, minimum width=34mm, below=of plus] (tap) {tap backend: \cmd{tap0}};
+        \node[rlbl, below=0.5mm of tap] {back end (on the host)};
+      \end{tikzpicture}
+      \smallskip
+
+      \scriptsize In QEMU's options: \cmd{-device} chooses the front end, \cmd{-netdev} the back end.
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Anatomy of a KVM virtual machine}
+  \centering
+  \begin{tikzpicture}
+    \node[solidregion, fill=vcLightOrange!40, minimum width=104mm, minimum height=29mm] (qp) at (0,1.1) {};
+    \node[rlbl, anchor=north west] at (qp.north west) {QEMU process (user space)};
+    \node[gbox, minimum width=34mm, minimum height=16mm, text depth=10mm] (ram) at (-3.2,0.85) {guest RAM};
+    \node[gbox, fill=white, font=\tiny, minimum width=28mm] at (-3.2,0.65) {guest kernel + apps};
+    \node[gbox, fill=white, font=\tiny, minimum width=28mm] at (-3.2,0.25) {virtio rings, packet buffers};
+    \node[ubox, minimum width=22mm] (v0) at (0.2,1.45) {vCPU 0 thread};
+    \node[ubox, minimum width=22mm] (v1) at (0.2,0.85) {vCPU 1 thread};
+    \node[ubox, text width=30mm, minimum height=12mm] (io) at (3.4,1.05) {main loop / I/O thread\\device models\\(e1000, virtio-net, disk)};
+    \node[kbox, minimum width=104mm, minimum height=7mm] (kern) at (0,-1.05) {};
+    \node[rlbl, anchor=west] at (kern.west) {Linux kernel};
+    \node[kbox, fill=vcYellow] (kvm) at (0.2,-1.05) {kvm.ko};
+    \node[kbox, fill=vcYellow] (tap) at (3.4,-1.05) {tap0};
+    \node[kbox, fill=vcYellow] (sch) at (-2.2,-1.05) {scheduler};
+    \node[pbox, minimum width=104mm] (hw) at (0,-1.9) {hardware: physical CPUs, RAM, NIC};
+    \draw[arr, <->] (v1) -- node[right, font=\tiny] {\cmd{ioctl(KVM\_RUN)}} (kvm);
+    \draw[arr, <->] (io) -- node[right, font=\tiny] {read / write} (tap);
+    \draw[arr, <->, dashed] (io.west) -- ($(v0.east)!0.5!(v1.east)$);
+  \end{tikzpicture}
+  \vfill
+  \small Guest memory is ordinary memory of the QEMU process. Each virtual CPU is a thread that the host scheduler runs like any other.
+\end{frame}
+
+\begin{frame}[fragile]{The KVM API in a nutshell}
+  \begin{columns}[c,onlytextwidth]
+    \begin{column}{0.55\textwidth}
+\begin{lstlisting}[language=C]
+int kvm  = open("/dev/kvm", O_RDWR);
+int vm   = ioctl(kvm, KVM_CREATE_VM, 0);
+ioctl(vm, KVM_SET_USER_MEMORY_REGION, &mem);
+int vcpu = ioctl(vm, KVM_CREATE_VCPU, 0);
+struct kvm_run *run = mmap(..., vcpu, 0);
+
+for (;;) {
+    ioctl(vcpu, KVM_RUN, 0);   /* run guest */
+    switch (run->exit_reason) {  /* VM exit */
+    case KVM_EXIT_IO:   emulate_pio(run);  break;
+    case KVM_EXIT_MMIO: emulate_mmio(run); break;
+    case KVM_EXIT_HLT:  return 0;
+    }
+}
+\end{lstlisting}
+    \end{column}
+    \begin{column}{0.42\textwidth}
+      \begin{itemize}
+        \item The whole hypervisor fits in this loop.
+        \item \cmd{KVM\_RUN} returns only when the guest needs something KVM cannot do alone.
+        \item \cmd{run->exit\_reason} tells QEMU why; QEMU emulates the device access, then loops.
+        \item This is how the guest's NIC driver ``talks'' to an emulated NIC.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{The vCPU loop}
+  \centering
+  \begin{tikzpicture}
+    \node[ubox, text width=34mm] (q) at (0,1.6) {QEMU vCPU thread calls \cmd{ioctl(KVM\_RUN)}};
+    \node[kbox, text width=34mm] (e) at (5,1.6) {KVM: \alert{VM entry}};
+    \node[gbox, text width=34mm, minimum height=8mm] (g) at (10,1.6) {guest code runs\\directly on the CPU};
+    \node[kbox, text width=34mm] (x) at (10,-0.4) {\alert{VM exit}: KVM\\reads the exit reason};
+    \node[kbox, text width=34mm] (k) at (5,-0.4) {simple exit (timer,\\interrupt controller):\\handled inside KVM};
+    \node[ubox, text width=34mm] (u) at (0,-0.4) {device I/O: \cmd{KVM\_RUN}\\returns, QEMU\\emulates the device};
+    \draw[arr] (q) -- (e); \draw[arr] (e) -- (g); \draw[arr] (g) -- (x);
+    \draw[arr] (x) -- (k);
+    \draw[arr] (k.north) -- node[right, font=\tiny] {re-enter} (e.south);
+    \draw[arr] (x.south) -- ++(0,-0.55) -| node[pos=0.25, below, font=\tiny] {exit to user space (costly)} (u.south);
+    \draw[arr] (u) -- (q);
+  \end{tikzpicture}
+  \vfill
+  \takeaway{Two costs: a VM exit (guest $\to$ KVM), and an exit to user space (KVM $\to$ QEMU), much more expensive. Fast I/O means avoiding both.}
+\end{frame}
+
+\begin{frame}{Example: one packet on an emulated e1000 NIC}
+  \begin{columns}[c,onlytextwidth]
+    \begin{column}{0.55\textwidth}
+      \centering
+      \begin{tikzpicture}[yscale=0.6]
+        \node[rlbl] at (0,0.35) {guest driver};
+        \node[rlbl] at (3.2,0.35) {KVM};
+        \node[rlbl] at (6.2,0.35) {QEMU (e1000)};
+        \foreach \x in {0,3.2,6.2} \draw[vcMid, dashed] (\x,0) -- (\x,-7.3);
+        \foreach \y/\t in {-0.6/write TX tail register, -2.8/read interrupt cause, -5.0/write interrupt mask} {
+          \draw[pkt] (0,\y) -- node[above, font=\tiny, text=iritBlue] {MMIO: \t} (3.2,\y);
+          \draw[arr] (3.2,\y-0.5) -- node[above, font=\tiny] {exit to user space} (6.2,\y-0.5);
+          \draw[arr, vcGreen] (6.2,\y-1.1) -- node[above, font=\tiny] {emulated, guest resumes} (0,\y-1.1);
+        }
+        \node[font=\tiny, anchor=west] at (0.05,-7.0) {\dots{} and more, for every packet};
+      \end{tikzpicture}
+    \end{column}
+    \begin{column}{0.42\textwidth}
+      \begin{itemize}
+        \item The e1000 is a real Intel card. The guest uses its unmodified driver, which accesses \alert{device registers} through MMIO.
+        \item Every register access is a VM exit, then an exit to QEMU.
+        \item Several such accesses per packet: \alert{high CPU cost, low throughput}.
+        \item Good for compatibility (every OS has an e1000 driver), poor for performance.
+      \end{itemize}
+      \smallskip
+      \alert{Next:} what if the guest knew it was virtual?
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Starting a VM by hand}
+\begin{lstlisting}[basicstyle=\ttfamily\footnotesize]
+qemu-system-x86_64 -enable-kvm -m 1024 -smp 2 -nographic \
+  -drive file=vm1.qcow2,if=virtio \
+  -netdev tap,id=net0,ifname=tap0,script=no,downscript=no,vhost=on \
+  -device virtio-net-pci,netdev=net0,mac=52:54:00:00:00:11
+\end{lstlisting}
+  \medskip
+  \small
+  \begin{tabular}{@{}L{0.42\textwidth}L{0.52\textwidth}@{}}
+    \toprule
+    \textbf{Option} & \textbf{Meaning} \\
+    \midrule
+    \cmd{-enable-kvm} & use KVM for the CPU (otherwise: slow software emulation) \\
+    \cmd{-m 1024 -smp 2} & 1024 MiB of RAM, 2 virtual CPUs (2 threads) \\
+    \cmd{-drive \dots,if=virtio} & a disk image, seen as a virtio disk \\
+    \cmd{-netdev tap,\dots,vhost=on} & back end: host interface \cmd{tap0}, data path in the kernel (vhost) \\
+    \cmd{-device virtio-net-pci,\dots} & front end: a virtio NIC in the guest, with a fixed MAC \\
+    \bottomrule
+  \end{tabular}
+\end{frame}

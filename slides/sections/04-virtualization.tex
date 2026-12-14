@@ -1,0 +1,241 @@
+%% ================================================================
+\sectionFrame[Virtualization]{Virtualization}{Virtual machines, containers and hypervisors}
+%% ================================================================
+
+\begin{frame}{Virtual machines}
+  \begin{columns}[c,onlytextwidth]
+    \begin{column}{0.47\textwidth}
+      \begin{itemize}
+        \item A \alert{virtual machine} (VM) is a software-built computer: virtual CPUs, memory, disks and NICs.
+        \item Each VM runs its \alert{own operating system} (the guest OS) and its applications.
+        \item The physical machine (the host) shares its hardware among the VMs.
+        \item VMs are \alert{isolated} from each other and from the host: a crash or an attack in one guest stays there.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.5\textwidth}
+      \centering
+      \begin{tikzpicture}[node distance=1mm]
+        \foreach \i/\x in {1/-1.75,2/0,3/1.75} {
+          \node[ubox, minimum width=14mm] (a\i) at (\x,1.2) {App};
+          \node[gbox, minimum width=14mm, below=of a\i] (g\i) {Guest OS};
+          \node[gbox, fill=white, minimum width=14mm, below=of g\i, font=\tiny] (v\i) {virtual HW};
+          \node[region, fit=(a\i)(v\i), inner sep=1.5mm] (vm\i) {};
+          \node[lbl, anchor=south] at (vm\i.north) {VM\i};
+        }
+        \node[kbox, fill=vcYellow, minimum width=52mm] (hyp) at (0,-0.6) {Hypervisor};
+        \node[pbox, minimum width=52mm, below=of hyp] (hw) {Host hardware: CPU, RAM, NIC, disk};
+      \end{tikzpicture}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Containers}
+  \begin{columns}[c,onlytextwidth]
+    \begin{column}{0.47\textwidth}
+      \begin{itemize}
+        \item A \alert{container} is a group of ordinary processes, isolated with \alert{namespaces} and limited with \alert{cgroups} (CPU, memory, I/O).
+        \item It has its own file system, libraries and network stack view, but \alert{shares the host kernel}.
+        \item No hardware is emulated: starting a container is starting a process (milliseconds).
+        \item Tools: Docker, Podman, containerd, LXC.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.5\textwidth}
+      \centering
+      \begin{tikzpicture}[node distance=1mm]
+        \foreach \i/\x in {1/-1.75,2/0,3/1.75} {
+          \node[ubox, minimum width=14mm] (a\i) at (\x,1.2) {App};
+          \node[gbox, minimum width=14mm, below=of a\i, font=\tiny] (l\i) {bins / libs};
+          \node[region, fit=(a\i)(l\i), inner sep=1.5mm] (c\i) {};
+          \node[lbl, anchor=south] at (c\i.north) {container \i};
+        }
+        \node[kbox, fill=vcYellow, minimum width=52mm] (rt) at (0,-0.05) {Container runtime};
+        \node[kbox, minimum width=52mm, below=of rt] (os) {Host OS: \alert{one shared kernel}};
+        \node[pbox, minimum width=52mm, below=of os] (hw) {Host hardware};
+      \end{tikzpicture}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Virtual machines versus containers}
+  \small
+  \begin{tabular}{@{}L{0.22\textwidth}L{0.36\textwidth}L{0.36\textwidth}@{}}
+    \toprule
+    & \textbf{Virtual machine} & \textbf{Container} \\
+    \midrule
+    Kernel & one per VM & shared with the host \\
+    Isolation & hardware-enforced, strong & kernel-enforced, weaker: a kernel bug affects every container \\
+    Guest OS & any (Linux, Windows, BSD) & same kernel as the host \\
+    Start-up time & seconds to minutes & milliseconds to seconds \\
+    Footprint & full OS: hundreds of MB to GB & application only: MB \\
+    Density per host & tens & hundreds to thousands \\
+    Network interface & a virtual NIC (virtio), seen as a \alert{tap} device on the host & a \alert{veth} pair \\
+    \bottomrule
+  \end{tabular}
+  \bigskip
+
+  \takeaway{The two are often combined: Kubernetes pods (containers) usually run inside cloud VMs.}
+\end{frame}
+
+\begin{frame}{The hypervisor}
+  \begin{itemize}
+    \item The \alert{hypervisor}, or virtual machine monitor (VMM), creates and runs VMs and controls their access to CPU, memory, storage and network.
+    \item Popek and Goldberg~\cite{popek1974} defined three properties a VMM must have:
+  \end{itemize}
+  \medskip
+  \begin{columns}[t,onlytextwidth]
+    \begin{column}{0.32\textwidth}
+      \begin{block}{Equivalence}
+        A program runs in the VM as it would on the real machine.
+      \end{block}
+    \end{column}
+    \begin{column}{0.32\textwidth}
+      \begin{block}{Resource control}
+        The VMM keeps full control of the hardware; a guest cannot take it.
+      \end{block}
+    \end{column}
+    \begin{column}{0.32\textwidth}
+      \begin{block}{Efficiency}
+        Most guest instructions run directly on the CPU, without the VMM.
+      \end{block}
+    \end{column}
+  \end{columns}
+  \medskip
+  \begin{itemize}
+    \item Efficiency rules out emulating every instruction in software. The guest's code must run natively, except for what the VMM must intercept.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Trap and emulate}
+  \begin{columns}[c,onlytextwidth]
+    \begin{column}{0.5\textwidth}
+      \begin{itemize}
+        \item The guest kernel is run \alert{deprivileged}: it believes it is in kernel mode, but the CPU runs it with less privilege.
+        \item Ordinary instructions run natively.
+        \item A \alert{privileged} instruction (disable interrupts, change page tables, access a device) \alert{traps} to the hypervisor, which \alert{emulates} its effect on the VM's virtual state, then resumes the guest.
+        \item This works only if every \alert{sensitive} instruction traps~\cite{popek1974}.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.47\textwidth}
+      \centering
+      \begin{tikzpicture}
+        \node[gbox, text width=42mm] (g1) at (0,1.8) {guest: \cmd{mov}, \cmd{add}, \cmd{jmp} \dots\\\tiny run natively on the CPU};
+        \node[gbox, fill=vcLightOrange, text width=42mm] (g2) at (0,0.8) {guest: \cmd{out 0xc000, al}\\\tiny privileged: write to a device port};
+        \node[kbox, fill=vcYellow, text width=42mm] (h) at (0,-0.6) {hypervisor: emulate the write on the virtual device};
+        \node[gbox, text width=42mm] (g3) at (0,-1.6) {guest continues};
+        \draw[arr] (g1) -- (g2);
+        \draw[pkt] (g2) -- node[right, font=\tiny, text=iritOrange] {trap} (h);
+        \draw[arr] (h) -- node[right, font=\tiny] {resume} (g3);
+      \end{tikzpicture}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{x86 was not virtualizable: three answers}
+  \small
+  Classic x86 had \alert{sensitive instructions that did not trap} in user mode. For example, \cmd{popf} silently ignores a change of the interrupt flag, so the hypervisor never sees it.
+  \medskip
+
+  \begin{tabular}{@{}L{0.2\textwidth}L{0.42\textwidth}L{0.3\textwidth}@{}}
+    \toprule
+    \textbf{Technique} & \textbf{Idea} & \textbf{Example} \\
+    \midrule
+    Binary translation & rewrite the guest kernel's problematic instructions on the fly & VMware Workstation (1999) \\
+    Para\-virtualization & modify the guest OS to call the hypervisor explicitly (\alert{hypercalls}) & Xen (2003)~\cite{barham2003} \\
+    Hardware assistance & a new CPU mode for guests, where sensitive instructions trap & Intel VT-x (2005), AMD-V (2006): KVM \\
+    \bottomrule
+  \end{tabular}
+  \medskip
+
+  \takeaway{Today CPUs are virtualized with hardware assistance, but \alert{devices}, and the NIC in particular, are still often para-virtualized: this is \alert{virtio}.}
+\end{frame}
+
+\begin{frame}{Hardware assistance: guest mode and VM exits}
+  \begin{columns}[c,onlytextwidth]
+    \begin{column}{0.47\textwidth}
+      \begin{itemize}
+        \item Intel VT-x adds two modes: \alert{root} for the hypervisor and \alert{non-root} for guests. Each has its own rings 0--3, so the guest kernel really runs in ring 0.
+        \item \alert{VM entry} switches to the guest. Sensitive events cause a \alert{VM exit} back to the hypervisor, with the reason saved in the VMCS.
+        \item A VM exit costs from hundreds to thousands of CPU cycles: \alert{fewer exits = faster VM}.
+        \item Memory is virtualized in hardware too: \alert{EPT} (Intel) / NPT (AMD).
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.5\textwidth}
+      \centering
+      \begin{tikzpicture}
+        \node[region, fill=vcLightGreen, minimum width=56mm, minimum height=17mm] (nr) at (0,1.1) {};
+        \node[lbl, anchor=north west] at (nr.north west) {non-root mode (guest)};
+        \node[gbox, minimum width=22mm] at (-1.3,1.35) {ring 3: guest apps};
+        \node[gbox, minimum width=22mm] at (-1.3,0.75) {ring 0: guest kernel};
+        \node[region, fill=vcLightBlue, minimum width=56mm, minimum height=17mm] (r) at (0,-1.1) {};
+        \node[lbl, anchor=north west] at (r.north west) {root mode (host)};
+        \node[ubox, minimum width=22mm] at (-1.3,-0.85) {ring 3: QEMU};
+        \node[kbox, minimum width=22mm] at (-1.3,-1.45) {ring 0: Linux + KVM};
+        \draw[pkt] (0.9,-0.4) -- node[left, font=\tiny, text=iritBlue] {VM entry} (0.9,0.4);
+        \draw[pkt, vcGreen] (1.7,0.4) -- node[right, font=\tiny, text=iritBlue] {VM exit} (1.7,-0.4);
+      \end{tikzpicture}
+      \smallskip
+
+      \scriptsize Typical exit reasons: I/O port or MMIO access, \cmd{hlt}, external interrupt, EPT violation.
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Types of hypervisors}
+  \begin{columns}[c,onlytextwidth]
+    \begin{column}{0.5\textwidth}
+      \centering
+      \begin{tikzpicture}[node distance=1mm]
+        \node[gbox, minimum width=10mm] (a) at (-0.7,1) {VM};
+        \node[gbox, minimum width=10mm] (b) at (0.7,1) {VM};
+        \node[kbox, fill=vcYellow, minimum width=26mm, below=5mm of $(a)!0.5!(b)$] (h) {hypervisor};
+        \node[pbox, minimum width=26mm, below=of h] (hw) {hardware};
+        \node[rlbl, below=1.5mm of hw] {Type 1 (bare metal)};
+        \node[gbox, minimum width=10mm] (c) at (3.3,1) {VM};
+        \node[gbox, minimum width=10mm] (d) at (4.7,1) {VM};
+        \node[ubox, minimum width=10mm] (e) at (3.0,0.35) {app};
+        \node[kbox, fill=vcYellow, minimum width=18mm] (h2) at (4.4,0.35) {hypervisor};
+        \node[kbox, minimum width=26mm] (os) at (4.0,-0.25) {host OS};
+        \node[pbox, minimum width=26mm, below=of os] (hw2) {hardware};
+        \node[rlbl, below=1.5mm of hw2] {Type 2 (hosted)};
+      \end{tikzpicture}
+    \end{column}
+    \begin{column}{0.47\textwidth}
+      \small
+      \textbf{Type 1} runs directly on the hardware.
+      \begin{itemize}
+        \item Xen, VMware ESXi, Microsoft Hyper-V
+        \item Small, dedicated, high performance: data centres and clouds
+      \end{itemize}
+      \textbf{Type 2} runs as an application on a host OS.
+      \begin{itemize}
+        \item VirtualBox, VMware Workstation, Parallels
+        \item Easy to install next to normal applications: desktops, development
+        \item Every I/O goes through the host OS: more overhead
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{And KVM?}
+  \begin{columns}[c,onlytextwidth]
+    \begin{column}{0.55\textwidth}
+      \begin{itemize}
+        \item KVM is a set of Linux \alert{kernel modules}: once loaded, the Linux kernel itself is the hypervisor and runs directly on the hardware. It is therefore usually called \alert{type 1}.
+        \item But the same Linux kernel also runs ordinary processes, and each VM \alert{is} an ordinary process (QEMU): it looks like type 2 too.
+        \item The classification blurs. A more useful question for this course: \alert{which code runs where}, and how many crossings a packet needs.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.42\textwidth}
+      \centering
+      \begin{tikzpicture}[node distance=1mm]
+        \node[gbox, minimum width=14mm] (v1) at (-0.8,1.2) {VM 1};
+        \node[gbox, minimum width=14mm] (v2) at (0.8,1.2) {VM 2};
+        \node[ubox, minimum width=14mm, below=of v1] (q1) {QEMU};
+        \node[ubox, minimum width=14mm, below=of v2] (q2) {QEMU};
+        \node[ubox, minimum width=14mm] (bash) at (2.4,0.7) {bash, ssh};
+        \node[kbox, minimum width=46mm] (k) at (0.8,-0.25) {Linux kernel + \alert{kvm.ko}};
+        \node[pbox, minimum width=46mm, below=of k] (hw) {hardware with VT-x / AMD-V};
+      \end{tikzpicture}
+    \end{column}
+  \end{columns}
+\end{frame}

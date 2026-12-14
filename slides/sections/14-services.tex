@@ -1,0 +1,122 @@
+%% ================================================================
+\sectionFrame[Services]{Services and kube-proxy}{Stable addresses for pods that come and go}
+%% ================================================================
+
+\begin{frame}{Why Services?}
+  \begin{columns}[c,onlytextwidth]
+    \begin{column}{0.5\textwidth}
+      \begin{itemize}
+        \item Pods are replaced, rescheduled and scaled: their IPs change all the time.
+        \item A \alert{Service} gives a set of pods a \alert{stable virtual IP} (the ClusterIP) and a DNS name, e.g.\ \cmd{web.default.svc.cluster.local}.
+        \item The pods are selected by \alert{labels}; Kubernetes keeps the list of their current addresses (EndpointSlices).
+        \item Traffic to the ClusterIP is \alert{load-balanced} over the pods.
+        \item No interface has the ClusterIP: it exists only as \alert{netfilter rules} on every node.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.47\textwidth}
+      \centering
+      \begin{tikzpicture}
+        \node[gbox] (c) at (0,1.8) {client pod};
+        \node[ybox, text width=36mm] (s) at (0,0.75) {Service \cmd{web}\\ClusterIP 10.96.45.12:80};
+        \foreach \i/\x/\a in {1/-1.7/5,2/0/9,3/1.7/14} {
+          \node[gbox, font=\tiny, text width=12mm] (p\i) at (\x,-0.7) {pod\\10.244.\i.\a};
+          \draw[pkt] (s) -- (p\i);
+        }
+        \draw[pkt] (c) -- (s);
+        \node[font=\tiny] at (0,-1.4) {label \cmd{app=web}, port 8080};
+      \end{tikzpicture}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{kube-proxy in iptables mode}
+  \begin{itemize}
+    \item \alert{kube-proxy} runs on every node, watches Services and EndpointSlices, and writes \cmd{nat} rules (simplified):
+  \end{itemize}
+\begin{lstlisting}[basicstyle=\ttfamily\scriptsize]
+(1) -A KUBE-SERVICES -d 10.96.45.12/32 -p tcp --dport 80 -j KUBE-SVC-WEB
+(2) -A KUBE-SVC-WEB -m statistic --mode random --probability 0.33333 -j KUBE-SEP-1
+    -A KUBE-SVC-WEB -m statistic --mode random --probability 0.50000 -j KUBE-SEP-2
+    -A KUBE-SVC-WEB -j KUBE-SEP-3
+(3) -A KUBE-SEP-1 -p tcp -j DNAT --to-destination 10.244.1.5:8080
+    -A KUBE-SEP-2 -p tcp -j DNAT --to-destination 10.244.2.9:8080
+    -A KUBE-SEP-3 -p tcp -j DNAT --to-destination 10.244.3.14:8080
+\end{lstlisting}
+  \small
+  \begin{enumerate}
+    \item \cmd{KUBE-SERVICES} is jumped to from PREROUTING (traffic from pods) and OUTPUT (traffic from the node).
+    \item Each backend gets 1/3 overall: 1/3, then 1/2 of the remaining 2/3, then the rest.
+    \item \alert{DNAT} to the chosen pod; \alert{conntrack} keeps the choice for the whole connection and translates replies back. (Real chain names end with a hash.)
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}{A request to a Service, hop by hop}
+  \centering
+  \begin{tikzpicture}
+    \node[gbox, text width=17mm] (c) at (0,0) {client pod\\10.244.1.5};
+    \node[kbox, fill=iritOrange, text=white, text width=26mm] (n) at (3.85,0) {node 1 netfilter\\PREROUTING: DNAT\\conntrack entry};
+    \node[kbox, fill=vcYellow, text width=20mm] (r) at (7.45,0) {routing:\\cni0 or flannel.1};
+    \node[gbox, text width=21mm] (b) at (10.9,0) {backend pod\\10.244.2.9:8080};
+    \draw[pkt] (c) -- node[above, font=\tiny, text=iritBlue, align=center] {to\\10.96.45.12:80} (n);
+    \draw[pkt] (n) -- node[above, font=\tiny, text=iritBlue, align=center] {to\\10.244.2.9:8080} (r);
+    \draw[pkt] (r) -- (b);
+    \draw[pkt, vcGreen] ([yshift=-8mm]b.west) -- node[below, font=\tiny, text=iritBlue, align=center] {reply from 10.244.2.9: conntrack rewrites\\the source back to 10.96.45.12:80} ([yshift=-8mm]c.east);
+  \end{tikzpicture}
+  \bigskip
+  \begin{itemize}
+    \item The translation happens on the \alert{client's node}, before routing: the packet then travels as ordinary pod-to-pod traffic, over the overlay if the backend is on another node.
+    \item The client believes it talks to the ClusterIP; the backend sees the real client address.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Reaching Services from outside}
+  \begin{columns}[c,onlytextwidth]
+    \begin{column}{0.52\textwidth}
+      \small
+      \begin{itemize}
+        \item \alert{ClusterIP} (default): reachable only inside the cluster.
+        \item \alert{NodePort}: also opens a port (30000--32767) on \alert{every node}; traffic to \cmd{<any node IP>:<port>} is DNATed to a backend pod.
+        \item \alert{LoadBalancer}: also asks the cloud (or MetalLB on premises) for an external load balancer that sends traffic to the nodes.
+        \item \alert{Ingress} / \alert{Gateway API}: an HTTP proxy inside the cluster that routes by host name and path to Services: one entry point for many web applications.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.45\textwidth}
+      \centering
+      \begin{tikzpicture}[node distance=2mm]
+        \node[pbox, minimum width=40mm] (u) {client on the Internet};
+        \node[ubox, minimum width=40mm, below=of u] (lb) {LoadBalancer (cloud)};
+        \node[kbox, minimum width=40mm, below=of lb] (np) {NodePort on every node};
+        \node[ybox, minimum width=40mm, below=of np] (ci) {ClusterIP};
+        \node[gbox, minimum width=40mm, below=of ci] (p) {pods};
+        \draw[pkt] (u) -- (lb); \draw[pkt] (lb) -- (np); \draw[pkt] (np) -- (ci); \draw[pkt] (ci) -- (p);
+      \end{tikzpicture}
+      \par\scriptsize Each type builds on the previous one.
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{kube-proxy modes and network policies}
+  \begin{columns}[t,onlytextwidth]
+    \begin{column}{0.48\textwidth}
+      \begin{block}{kube-proxy modes}
+        \small
+        \begin{itemize}
+          \item \alert{iptables}: the classic mode, shown here. Rules are evaluated in order: slow with many thousands of Services.
+          \item \alert{IPVS}: the kernel's layer 4 load balancer, with hash tables.
+          \item \alert{nftables}: the successor of the iptables mode, with sets and maps.
+          \item Or \alert{no kube-proxy}: Cilium implements Services with eBPF programs.
+        \end{itemize}
+      \end{block}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \begin{block}{NetworkPolicy}
+        \small
+        \begin{itemize}
+          \item A \alert{firewall between pods}, written with labels: ``only pods with \cmd{role=frontend} may reach \cmd{app=db} on port 5432''.
+          \item By default every pod can reach every pod. Once a policy selects a pod, traffic in that direction that no policy allows is denied.
+          \item Enforced by the CNI plugin (Calico, Cilium, \dots) with netfilter or eBPF. Flannel alone does not enforce them.
+        \end{itemize}
+      \end{block}
+    \end{column}
+  \end{columns}
+\end{frame}

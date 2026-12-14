@@ -1,0 +1,195 @@
+%% ================================================================
+\sectionFrame[Overlays]{Overlay networks in depth}{Encapsulations, learning and control planes}
+%% ================================================================
+
+\begin{frame}{Where we left off}
+  \begin{columns}[c,onlytextwidth]
+    \begin{column}{0.52\textwidth}
+      In the lab, you joined VMs on two hosts with a VXLAN tunnel. Several things were \alert{manual}:
+      \begin{itemize}
+        \item the address of the remote VTEP;
+        \item one tunnel per pair of hosts: with $n$ hosts, $n(n-1)/2$ tunnels;
+        \item the MTU fix inside the VMs;
+        \item nothing told a VTEP when a VM moved.
+      \end{itemize}
+      \medskip
+      This lecture: how real overlays automate this, then how Kubernetes uses the same building blocks.
+    \end{column}
+    \begin{column}{0.45\textwidth}
+      \centering
+      \begin{tikzpicture}
+        \foreach \i/\a in {0/90,1/162,2/234,3/306,4/18} \node[kbox, fill=vcYellow, minimum width=10mm] (h\i) at (\a:1.5) {host \i};
+        \foreach \i in {0,...,4} \foreach \j in {0,...,4} { \ifnum\i<\j \draw[link, iritOrange] (h\i) -- (h\j); \fi }
+        \node[font=\tiny, align=center] at (0,-2.05) {5 hosts: 10 tunnels to configure by hand};
+      \end{tikzpicture}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Encapsulations compared}
+  \small
+  \begin{tabular}{@{}L{0.11\textwidth}L{0.18\textwidth}L{0.13\textwidth}L{0.21\textwidth}L{0.25\textwidth}@{}}
+    \toprule
+    & \textbf{Transport} & \textbf{Carries} & \textbf{Network ID} & \textbf{Used by} \\
+    \midrule
+    \hl{VXLAN} & UDP, port 4789 & Ethernet & 24-bit VNI & Linux, OVS, switches, Flannel, Calico \\
+    Geneve & UDP, port 6081 & any & 24-bit VNI, plus \alert{extensible options} & OVN, Cilium, cloud load balancers \\
+    GRE & IP protocol 47 & any & optional 32-bit key & site-to-site tunnels; NVGRE (Hyper-V) \\
+    IP-in-IP & IP protocol 4 & IPv4 only & none & Calico (IPIP mode) \\
+    \bottomrule
+  \end{tabular}
+  \bigskip
+  \begin{itemize}
+    \item UDP-based tunnels (VXLAN, Geneve) give the underlay a \alert{source port} to hash on: better load balancing over equal-cost paths, and they cross firewalls and NAT more easily.
+    \item Geneve~\cite{rfc8926} was designed so that new metadata can be carried in options without a new protocol.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{BUM traffic}
+  \begin{columns}[c,onlytextwidth]
+    \begin{column}{0.48\textwidth}
+      \begin{itemize}
+        \item Some frames must reach \alert{every} VTEP of a VNI: \alert{B}roadcast (ARP requests, DHCP), \alert{U}nknown unicast (destination MAC not learned yet), \alert{M}ulticast.
+        \item Two ways to deliver BUM traffic:
+        \begin{itemize}
+          \item \alert{underlay multicast}: one IP multicast group per VNI; the network copies the packet;
+          \item \alert{head-end replication}: the sending VTEP sends one unicast copy to each VTEP of the VNI.
+        \end{itemize}
+        \item Most data centres do not run multicast in the underlay: head-end replication is the common choice.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.49\textwidth}
+      \centering
+      \begin{tikzpicture}
+        \node[kbox, fill=vcYellow] (s) at (0,1.6) {VTEP 1};
+        \foreach \i/\x in {2/-1.6,3/0,4/1.6} \node[kbox, fill=vcYellow] (d\i) at (\x,-0.2) {VTEP \i};
+        \foreach \i in {2,3,4} \draw[pkt] (s) -- (d\i);
+        \node[font=\tiny, align=center] at (0,-0.75) {head-end replication: VTEP 1 sends 3 copies};
+        \node[kbox, fill=vcYellow] (s2) at (0,-1.35) {VTEP 1};
+        \node[pbox] (m) at (0,-2.0) {underlay (multicast)};
+        \draw[pkt] (s2) -- (m);
+        \node[font=\tiny, align=center] at (0,-2.5) {multicast: 1 copy, the network replicates};
+      \end{tikzpicture}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Flood and learn}
+  \begin{columns}[c,onlytextwidth]
+    \begin{column}{0.52\textwidth}
+      \small
+      \begin{enumerate}
+        \item VM A (behind VTEP 1) sends an ARP request for VM B: a broadcast.
+        \item VTEP 1 floods it to all VTEPs of the VNI.
+        \item Each receiving VTEP \alert{learns}: ``MAC of A is behind VTEP 1'' (inner source MAC $\to$ outer source IP), then delivers the frame locally.
+        \item VM B answers with a unicast ARP reply; VTEP 2 already knows where A is and sends it only to VTEP 1, which learns where B is.
+      \end{enumerate}
+      \medskip
+      \textbf{Limits}: flooding grows with the network; first packets are flooded; after a VM migration, stale entries persist until they age out.
+    \end{column}
+    \begin{column}{0.45\textwidth}
+      \centering
+      \begin{tikzpicture}
+        \node[gbox] (a) at (-1.6,1.7) {VM A};
+        \node[kbox, fill=vcYellow] (v1) at (-1.6,0.9) {VTEP 1};
+        \node[kbox, fill=vcYellow] (v2) at (1.6,0.9) {VTEP 2};
+        \node[gbox] (b) at (1.6,1.7) {VM B};
+        \node[kbox, fill=vcYellow] (v3) at (1.6,-0.4) {VTEP 3};
+        \draw[link] (a) -- (v1); \draw[link] (b) -- (v2);
+        \draw[pkt] (v1) -- node[above, font=\tiny, text=iritBlue] {flood} (v2);
+        \draw[pkt] (v1) -- (v3);
+        \draw[pkt, vcGreen] ([yshift=-1.5mm]v2.west) -- node[below, font=\tiny, text=iritBlue] {reply} ([yshift=-1.5mm]v1.east);
+        \node[font=\tiny, align=left, anchor=north] at (0,-0.9) {
+          \begin{tabular}{@{}ll@{}}
+            \multicolumn{2}{@{}l}{\textbf{VTEP 2 learned}} \\
+            MAC A, VNI 100 & $\to$ VTEP 1 \\
+          \end{tabular}};
+      \end{tikzpicture}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{A control plane: BGP EVPN}
+  \begin{columns}[c,onlytextwidth]
+    \begin{column}{0.5\textwidth}
+      \begin{itemize}
+        \item VTEPs \alert{announce} what they host with BGP, extended for Ethernet VPNs (EVPN)~\cite{rfc7432,rfc8365}.
+        \item ``I am VTEP 1 and I host MAC A / IP 10.0.0.1 in VNI 100'' (a MAC/IP route).
+        \item ``I am a member of VNI 100'' (builds the flood list for head-end replication).
+        \item Mappings are known \alert{before} the first packet; a migrated VM is re-announced by its new VTEP.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.47\textwidth}
+      \centering
+      \begin{tikzpicture}
+        \node[ubox] (rr) at (0,1.5) {BGP route reflector};
+        \foreach \i/\x in {1/-1.8,2/0,3/1.8} {
+          \node[kbox, fill=vcYellow] (v\i) at (\x,0) {VTEP \i};
+          \draw[arr, <->, dashed] (v\i) -- (rr);
+        }
+        \node[gbox, font=\tiny] at (-1.8,-0.7) {MAC A};
+        \node[gbox, font=\tiny] at (0,-0.7) {MAC B};
+        \node[gbox, font=\tiny] at (1.8,-0.7) {MAC C};
+        \node[font=\tiny, align=center, text width=46mm] at (0,-1.4) {Each VTEP announces its local MACs; the route reflector passes the announcements to all others.};
+      \end{tikzpicture}
+    \end{column}
+  \end{columns}
+  \medskip
+  \small Other control planes: SDN controllers (OVN for OpenStack, VMware NSX), and, in Kubernetes, the \alert{network plugin} itself.
+\end{frame}
+
+\begin{frame}{Two refinements}
+  \begin{columns}[t,onlytextwidth]
+    \begin{column}{0.48\textwidth}
+      \begin{block}{ARP suppression}
+        \small
+        When the VTEP already knows the IP $\to$ MAC binding (from the control plane), it \alert{answers ARP requests locally}, on behalf of the remote VM. The broadcast never enters the overlay.
+      \end{block}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \begin{block}{Hardware offloads}
+        \small
+        Encapsulation costs CPU: checksums and segmentation must be done on inner and outer headers. Modern NICs do it in hardware for VXLAN and Geneve, and spread received tunnel traffic across CPU cores by hashing the inner headers.
+      \end{block}
+    \end{column}
+  \end{columns}
+  \bigskip
+  \centering
+  \begin{tikzpicture}
+    \node[kbox, fill=vcYellow] (v1) at (0,0) {VTEP 1};
+    \node[gbox] (a) at (-4.2,0) {VM A};
+    \draw[pkt] (a) -- node[above, font=\tiny, text=iritBlue] {ARP: who has 10.0.0.2?} (v1);
+    \draw[pkt, vcGreen] ([yshift=-2mm]v1.west) -- node[below, font=\tiny, text=iritBlue] {10.0.0.2 is at MAC B} ([yshift=-2mm]a.east);
+    \node[font=\tiny, anchor=west, text width=50mm] at (0.8,0) {answered locally from the EVPN table: nothing is sent to other VTEPs};
+  \end{tikzpicture}
+\end{frame}
+
+\begin{frame}[fragile]{The Linux VTEP's tables}
+  \begin{columns}[t,onlytextwidth]
+    \begin{column}{0.53\textwidth}
+\begin{lstlisting}
+# VTEP without a fixed remote, learning disabled
+ip link add vxlan100 type vxlan id 100 \
+   dstport 4789 local 192.168.1.10 nolearning
+
+# flood list (head-end replication):
+# the all-zero MAC means "for BUM traffic"
+bridge fdb append 00:00:00:00:00:00 \
+   dev vxlan100 dst 192.168.7.20
+bridge fdb append 00:00:00:00:00:00 \
+   dev vxlan100 dst 192.168.9.30
+
+# a known MAC behind a given VTEP
+bridge fdb add 52:54:00:00:00:02 \
+   dev vxlan100 dst 192.168.7.20
+\end{lstlisting}
+    \end{column}
+    \begin{column}{0.44\textwidth}
+      \begin{itemize}
+        \item The VXLAN device has its own \alert{FDB}: MAC $\to$ remote VTEP IP.
+        \item A control plane is simply a program that \alert{writes these entries}: an EVPN daemon (FRRouting), an SDN agent, or a Kubernetes network plugin.
+        \item Remember this slide: Flannel, in a few slides, does exactly this on every node.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}

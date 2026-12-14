@@ -1,0 +1,97 @@
+% vcstyle.sty -- shared styles for the Virtualized Communications deck:
+% TikZ styles for diagrams, code listings and small helper macros.
+\NeedsTeXFormat{LaTeX2e}
+\ProvidesPackage{vcstyle}[2026/12/14 Virtualized Communications styles]
+
+\RequirePackage{booktabs}
+\RequirePackage{array}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\RequirePackage{listings}
+\RequirePackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,calc,shapes.geometric,
+  shapes.multipart,backgrounds,decorations.pathreplacing}
+
+%% Extra colours (IRIT orange/blue come from the class) -------------
+\definecolor{vcGrey}{RGB}{235,238,241}
+\definecolor{vcMid}{RGB}{150,160,170}
+\definecolor{vcLightOrange}{RGB}{255,226,212}
+\definecolor{vcLightBlue}{RGB}{214,230,238}
+\definecolor{vcGreen}{RGB}{40,140,80}
+\definecolor{vcLightGreen}{RGB}{218,240,224}
+\definecolor{vcPurple}{RGB}{110,70,160}
+\definecolor{vcLightPurple}{RGB}{232,224,244}
+\definecolor{vcYellow}{RGB}{255,243,200}
+
+%% Code listings --------------------------------------------------
+\lstdefinestyle{vcshell}{
+  basicstyle=\ttfamily\scriptsize,
+  columns=fullflexible,
+  keepspaces=true,
+  showstringspaces=false,
+  upquote=true,
+  backgroundcolor=\color{vcGrey},
+  frame=single,
+  framerule=0pt,
+  framesep=3pt,
+  xleftmargin=3pt,
+  xrightmargin=3pt,
+  aboveskip=4pt,
+  belowskip=4pt,
+  commentstyle=\color{vcGreen},
+  morecomment=[l]{\#},
+  literate={~}{{\textasciitilde}}1,
+}
+\lstset{style=vcshell}
+
+% inline command / file name
+\newcommand{\cmd}[1]{\texttt{#1}}
+
+%% TikZ styles ----------------------------------------------------
+\tikzset{
+  >={Stealth[length=2mm]},
+  every node/.style={font=\scriptsize},
+  box/.style={draw=iritBlue, rounded corners=2pt, fill=white,
+    minimum height=5mm, inner sep=2pt, align=center, line width=0.5pt},
+  kbox/.style={box, fill=vcLightBlue},            % kernel-space element
+  ubox/.style={box, fill=vcLightOrange},          % user-space element
+  gbox/.style={box, fill=vcLightGreen},           % guest element
+  pbox/.style={box, fill=vcLightPurple},          % hardware / physical
+  ybox/.style={box, fill=vcYellow},               % highlighted element
+  region/.style={draw=vcMid, dashed, rounded corners=4pt, inner sep=4pt},
+  solidregion/.style={draw=iritBlue, rounded corners=4pt, inner sep=4pt,
+    line width=0.6pt},
+  lbl/.style={font=\tiny\itshape, text=vcMid},
+  rlbl/.style={font=\scriptsize\bfseries, text=iritBlue},
+  pkt/.style={->, line width=1.2pt, draw=iritOrange},
+  link/.style={line width=0.8pt, draw=iritBlue},
+  dlink/.style={line width=0.8pt, draw=iritBlue, dashed},
+  arr/.style={->, line width=0.6pt, draw=iritBlue},
+  hdr/.style={draw=iritBlue, minimum height=6mm, inner sep=1pt,
+    align=center, font=\tiny},
+  stepc/.style={circle, fill=iritOrange, text=white, inner sep=0.8pt,
+    font=\tiny\bfseries, minimum size=3.4mm},
+}
+
+% numbered step marker: \stepmark{3}
+\newcommand{\stepmark}[1]{\tikz[baseline=-0.6ex]\node[stepc]{#1};}
+
+% "part" divider frame
+\newcommand{\partFrame}[2]{%
+  \begin{frame}[plain]
+    \vfill
+    \begin{center}
+      {\usebeamerfont{section title}\color{iritOrange}#1}\par\medskip
+      {\usebeamerfont{subsection title}\color{iritBlue}#2}
+    \end{center}
+    \vfill
+  \end{frame}}
+
+% key-message box at the bottom of a slide
+\newcommand{\takeaway}[1]{%
+  \begin{beamercolorbox}[wd=\textwidth,rounded=true,sep=4pt]{takeaway}
+    \small #1
+  \end{beamercolorbox}}
+\setbeamercolor{takeaway}{bg=vcLightOrange,fg=iritBlue}
+
+% highlighted text that is safe at the start of table cells
+\newcommand{\hl}[1]{\leavevmode{\color{iritOrange}#1}}

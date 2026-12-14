@@ -1,0 +1,128 @@
+%% ================================================================
+\sectionFrame[Kubernetes]{Kubernetes networking}{Pods, nodes and the networking model}
+%% ================================================================
+
+\begin{frame}{Kubernetes in a few words}
+  \begin{columns}[c,onlytextwidth]
+    \begin{column}{0.44\textwidth}
+      \begin{itemize}
+        \item \alert{Kubernetes} runs containers on a \alert{cluster} of machines (nodes, physical or VMs).
+        \item You declare what you want (``3 copies of this web server''); controllers make it happen and keep it so: placement, restarts, scaling, rolling updates.
+        \item The networking itself is \alert{delegated to plugins}: Kubernetes only defines the rules.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.53\textwidth}
+      \centering
+      \begin{tikzpicture}
+        \node[solidregion, fill=vcLightOrange!40, minimum width=70mm, minimum height=11mm] (cp) at (0,1.7) {};
+        \node[rlbl, anchor=north west] at (cp.north west) {control plane};
+        \node[ubox, font=\tiny] at (-2.3,1.55) {API server};
+        \node[ubox, font=\tiny] at (-0.85,1.55) {etcd};
+        \node[ubox, font=\tiny] at (0.45,1.55) {scheduler};
+        \node[ubox, font=\tiny] at (2.2,1.55) {controller manager};
+        \foreach \x/\n in {-1.8/1, 1.8/2} {
+          \node[solidregion, fill=vcLightBlue!50, minimum width=33mm, minimum height=25mm] (n\n) at (\x,-0.45) {};
+          \node[rlbl, anchor=north west] at (n\n.north west) {node \n};
+          \node[ubox, font=\tiny] at (\x-0.65,0.25) {kubelet};
+          \node[ubox, font=\tiny] at (\x+0.7,0.25) {kube-proxy};
+          \node[kbox, font=\tiny] at (\x,-0.3) {container runtime + \alert{CNI plugin}};
+          \node[gbox, font=\tiny] at (\x-0.65,-1.05) {pod};
+          \node[gbox, font=\tiny] at (\x+0.7,-1.05) {pod};
+        }
+        \draw[arr, <->] (cp.south -| n1.north) -- (n1.north);
+        \draw[arr, <->] (cp.south -| n2.north) -- (n2.north);
+      \end{tikzpicture}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{The pod}
+  \begin{columns}[c,onlytextwidth]
+    \begin{column}{0.5\textwidth}
+      \begin{itemize}
+        \item A \alert{pod} is the unit Kubernetes schedules: one or more containers that always run together on one node.
+        \item All containers of a pod share \alert{one network namespace}: one IP address, one \cmd{eth0}; they talk to each other over \cmd{localhost}.
+        \item The namespace is held by a tiny \alert{pause} container, created first. Application containers join it, so the pod keeps its IP even if they restart.
+        \item Pods are \alert{ephemeral}: when a pod is replaced, the new one gets a new IP.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.47\textwidth}
+      \centering
+      \begin{tikzpicture}
+        \node[region, fill=vcLightGreen, minimum width=54mm, minimum height=30mm] (p) at (0,0.2) {};
+        \node[rlbl, anchor=north west] at (p.north west) {pod 10.244.1.5};
+        \node[ubox, font=\tiny] (c0) at (-1.6,0.8) {pause};
+        \node[ubox, font=\tiny] (c1) at (0,0.8) {web :8080};
+        \node[ubox, font=\tiny] (c2) at (1.6,0.8) {log agent};
+        \node[kbox, fill=vcYellow, minimum width=48mm, font=\tiny] (ns) at (0,-0.1) {shared network namespace: lo, eth0};
+        \node[gbox, font=\tiny] (e) at (0,-0.75) {eth0 10.244.1.5};
+        \draw[link] (c0) -- (c0 |- ns.north); \draw[link] (c1) -- (c1 |- ns.north); \draw[link] (c2) -- (c2 |- ns.north);
+        \node[kbox] (v) at (0,-1.75) {veth on the node};
+        \draw[link, iritOrange, line width=1.4pt] (e) -- (v);
+      \end{tikzpicture}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{The Kubernetes networking model}
+  Kubernetes requires~\cite{k8snet}:
+  \medskip
+  \begin{enumerate}
+    \item every pod gets its \alert{own IP address}, unique in the cluster;
+    \item pods on any node can reach pods on any other node \alert{without NAT}: the source address a pod sees is the real address of the sender;
+    \item agents on a node (e.g.\ kubelet) can reach all pods on that node.
+  \end{enumerate}
+  \bigskip
+  \begin{itemize}
+    \item The cluster behaves like one flat network of pods, as if every pod were a VM on a shared L3 network.
+    \item How this is achieved is left to the \alert{CNI plugin}: bridges and veths, plus routing or an overlay between nodes.
+    \item Typical ranges: pods in 10.244.0.0/16 (Flannel's default), one /24 per node; Services in 10.96.0.0/12 (kubeadm's default). k3s uses 10.42.0.0/16 and 10.43.0.0/16.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Four communication problems}
+  \small
+  \begin{tabular}{@{}L{0.25\textwidth}L{0.34\textwidth}L{0.33\textwidth}@{}}
+    \toprule
+    \textbf{Problem} & \textbf{Solved by} & \textbf{Seen in this course} \\
+    \midrule
+    Container to container, same pod & shared network namespace, \cmd{localhost} & namespaces \\
+    Pod to pod, same node & veth pairs + a bridge (or routes) on the node & veth, Linux bridge \\
+    Pod to pod, across nodes & an \alert{overlay} (VXLAN, Geneve) or \alert{routing} (BGP) between nodes & VXLAN, VTEP, control plane \\
+    Pod to Service & a virtual IP translated by \alert{kube-proxy} with DNAT & netfilter, conntrack, NAT \\
+    Outside to Service & NodePort, LoadBalancer, Ingress / Gateway & NAT, load balancing \\
+    \bottomrule
+  \end{tabular}
+  \bigskip
+  \takeaway{Nothing here is new: Kubernetes assembles the techniques of Part I, and automates them.}
+\end{frame}
+
+\begin{frame}{Pod to pod on the same node}
+  \begin{columns}[c,onlytextwidth]
+    \begin{column}{0.47\textwidth}
+      \centering
+      \begin{tikzpicture}
+        \node[solidregion, fill=vcLightBlue!40, minimum width=56mm, minimum height=40mm] (n) at (0,0) {};
+        \node[rlbl, anchor=north west] at (n.north west) {node 1};
+        \foreach \x/\n/\a in {-1.3/A/5, 1.3/B/6} {
+          \node[region, fill=vcLightGreen, minimum width=22mm, minimum height=9mm] (p\n) at (\x,1.05) {};
+          \node[lbl, anchor=north west] at (p\n.north west) {pod \n};
+          \node[gbox, font=\tiny] (e\n) at (\x,0.95) {eth0 10.244.1.\a};
+          \node[kbox, font=\tiny] (v\n) at (\x,0.0) {veth\n};
+          \draw[link, iritOrange, line width=1.4pt] (e\n) -- (v\n);
+        }
+        \node[kbox, fill=vcYellow, minimum width=48mm] (br) at (0,-0.9) {cni0 \quad 10.244.1.1/24};
+        \draw[link] (vA) -- (vA |- br.north); \draw[link] (vB) -- (vB |- br.north);
+        \draw[pkt] ($(vA.south)+(0.2,0)$) -- ($(vA |- br.north)+(0.2,0)$) -- ($(vB |- br.north)+(-0.2,0)$) -- ($(vB.south)+(-0.2,0)$);
+      \end{tikzpicture}
+    \end{column}
+    \begin{column}{0.5\textwidth}
+      \begin{itemize}
+        \item Each pod has one end of a veth pair; the other end is a port of the node's bridge, \cmd{cni0} with Flannel.
+        \item The pods share the node's /24: the bridge \alert{switches} between them, exactly like two containers on \cmd{docker0}, or two VMs on \cmd{br0}.
+        \item \cmd{cni0}'s address is the pods' default gateway, used for every other destination.
+        \item \cmd{br\_netfilter} lets iptables see these bridged packets (needed by Services and policies).
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}

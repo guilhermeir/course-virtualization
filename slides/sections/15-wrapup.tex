@@ -1,0 +1,86 @@
+%% ================================================================
+\sectionFrame[Wrap-up]{Wrap-up}{From the kernel to the cluster}
+%% ================================================================
+
+\begin{frame}{Kubernetes, mapped onto the course}
+  \small
+  \begin{tabular}{@{}L{0.36\textwidth}L{0.58\textwidth}@{}}
+    \toprule
+    \textbf{In Kubernetes} & \textbf{Technique from Part I} \\
+    \midrule
+    a pod & a network namespace (shared by its containers) \\
+    the pod's \cmd{eth0} & one end of a veth pair \\
+    \cmd{cni0} on each node & a Linux bridge \\
+    pod to pod across nodes (Flannel) & a kernel VXLAN device, VNI 1, UDP 8472; FDB and neighbour entries written by a control plane \\
+    pod MTU 1450 & the 50-byte VXLAN overhead \\
+    a Service's ClusterIP & iptables DNAT + conntrack \\
+    pod traffic to the Internet & MASQUERADE on the node \\
+    pods inside cloud VMs & virtio-net, vhost, tap, a virtual switch, and often another overlay underneath \\
+    \bottomrule
+  \end{tabular}
+\end{frame}
+
+\begin{frame}{The whole journey}
+  \centering
+  \begin{tikzpicture}
+    \tikzset{h/.style={box, font=\tiny, text width=21mm, minimum height=7mm}}
+    \node[h, fill=vcLightGreen] (a) at (0,1.2) {pod: socket, TCP/IP stack};
+    \node[h, fill=vcLightBlue] (b) at (2.6,1.2) {veth + cni0 bridge};
+    \node[h, fill=iritOrange, text=white] (c) at (5.2,1.2) {Service DNAT\\(netfilter)};
+    \node[h, fill=vcYellow] (d) at (7.8,1.2) {routing + VXLAN (flannel.1)};
+    \node[h, fill=vcLightGreen] (e) at (10.4,1.2) {node VM's virtio-net driver};
+    \node[h, fill=vcYellow] (f) at (10.4,-0.4) {virtqueues + notification};
+    \node[h, fill=vcLightBlue] (g) at (7.8,-0.4) {vhost-net on the hypervisor};
+    \node[h, fill=vcLightBlue] (hh) at (5.2,-0.4) {tap + virtual switch (OVS)};
+    \node[h, fill=vcYellow] (i) at (2.6,-0.4) {cloud overlay (VXLAN / Geneve)};
+    \node[h, fill=vcLightPurple] (j) at (0,-0.4) {physical NIC, leaf--spine fabric};
+    \draw[pkt] (a) -- (b); \draw[pkt] (b) -- (c); \draw[pkt] (c) -- (d); \draw[pkt] (d) -- (e);
+    \draw[pkt] (e) -- (f); \draw[pkt] (f) -- (g); \draw[pkt] (g) -- (hh); \draw[pkt] (hh) -- (i); \draw[pkt] (i) -- (j);
+  \end{tikzpicture}
+  \bigskip
+  \begin{itemize}
+    \item A pod in a cloud VM sends a packet to a Service: every box above is a topic of this course.
+    \item The same packet can be encapsulated \alert{twice}: once by the Kubernetes overlay inside the VM, once by the cloud's overlay underneath. Hence the attention to MTU.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Beyond the kernel}
+  \begin{itemize}
+    \item \alert{SR-IOV}: one physical NIC exposes many virtual functions (VFs); each VM gets one and drives the hardware directly. Fastest, but harder to migrate.
+    \item \alert{DPDK}: user-space drivers and polling, for packet processing at line rate (vhost-user, OVS-DPDK).
+    \item \alert{eBPF and XDP}: small verified programs loaded into the kernel's network path; XDP runs them in the driver, before the \cmd{sk\_buff} is even built. Cilium builds a whole Kubernetes data path on eBPF.
+    \item \alert{SmartNICs / DPUs}: the virtual switch, the overlay and even vhost (vDPA) move onto the NIC, freeing host CPUs.
+  \end{itemize}
+  \bigskip
+  \takeaway{The trend of the whole course: fewer crossings, fewer copies, more work in the right place.}
+\end{frame}
+
+\begin{frame}{Next: the labs}
+  \begin{columns}[t,onlytextwidth]
+    \begin{column}{0.48\textwidth}
+      \begin{block}{Labs 1--2 (4\,h)}
+        \small
+        \begin{itemize}
+          \item namespaces, veth, bridge and NAT
+          \item a QEMU/KVM VM on tap + bridge
+          \item e1000 vs virtio vs vhost-net
+          \item two VMs with Open vSwitch
+          \item two hosts joined by VXLAN
+        \end{itemize}
+      \end{block}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \begin{block}{Labs 3--4 (4\,h)}
+        \small
+        \begin{itemize}
+          \item a two-node Kubernetes cluster
+          \item a pod is a namespace
+          \item pod to pod, same node and across nodes
+          \item a Service through iptables
+        \end{itemize}
+      \end{block}
+    \end{column}
+  \end{columns}
+  \bigskip
+  \centering\small Bring the diagrams from the exercises: in the labs you will check each hop with \cmd{ip}, \cmd{bridge}, \cmd{tcpdump} and \cmd{iptables}.
+\end{frame}

@@ -1,4 +1,5 @@
-\documentclass[aspectratio=169]{iritslides}
+\documentclass[aspectratio=169,10pt]{iritslides}
+\usepackage{vcstyle}
 
 \title[Virtualized Communications]{Virtualized Communications}
 \author[G.~Iecker Ricardo]{%
@@ -7,49 +8,38 @@
 \date{2026--2027}
 
 \begin{document}
-
 %% The cover slide is added automatically by the class.
 
-\begin{frame}{Syllabus}
-  \footnotesize
-  \begin{columns}[T,onlytextwidth]
-    \begin{column}{0.485\textwidth}
-      \begin{block}{Lectures 1--2 \hfill 4\,h}
-        \begin{itemize}\setlength{\itemsep}{0pt}
-          \item Linux networking and netfilter
-          \item Namespaces, veth pairs, bridges
-          \item Containers vs.\ virtual machines
-          \item Hypervisors, KVM and QEMU
-          \item virtio rings, notifications, vhost
-          \item A first look at VXLAN
-        \end{itemize}
-      \end{block}
-      \begin{block}{Lecture 3 \hfill 2\,h}
-        \begin{itemize}\setlength{\itemsep}{0pt}
-          \item Overlay networks in depth
-          \item The Kubernetes networking model
-          \item CNI, Services, kube-proxy
-        \end{itemize}
-      \end{block}
-    \end{column}
-    \begin{column}{0.485\textwidth}
-      \begin{block}{Labs 1--2 \hfill 4\,h}
-        \begin{itemize}\setlength{\itemsep}{0pt}
-          \item A QEMU/KVM VM on tap and a bridge
-          \item Emulated NIC vs.\ virtio vs.\ vhost-net
-          \item Two VMs on one host with Open vSwitch
-          \item Two hosts joined by VXLAN
-        \end{itemize}
-      \end{block}
-      \begin{block}{Labs 3--4 \hfill 4\,h}
-        \begin{itemize}\setlength{\itemsep}{0pt}
-          \item A two-node Kubernetes cluster
-          \item A pod's packet: veth, bridge, VXLAN
-          \item Following a Service through iptables
-        \end{itemize}
-      \end{block}
-    \end{column}
-  \end{columns}
+\input{sections/00-syllabus}
+
+%% ===================== PART I: LECTURES 1-2 =====================
+\partFrame{Part I}{Lectures 1--2: from the Linux kernel to virtual NICs}
+\input{sections/01-linux}
+\input{sections/02-netstack}
+\input{sections/03-namespaces}
+\input{sections/04-virtualization}
+\input{sections/05-kvm-qemu}
+\input{sections/06-vm-networking}
+\input{sections/07-virtio}
+\input{sections/08-vhost}
+\input{sections/09-exercises}
+\input{sections/10-dcn-vxlan}
+
+%% ===================== PART II: LECTURE 3 =======================
+\partFrame{Part II}{Lecture 3: overlays and Kubernetes networking}
+\input{sections/11-overlays}
+\input{sections/12-kubernetes}
+\input{sections/13-cni}
+\input{sections/14-services}
+\input{sections/15-wrapup}
+
+%% ===================== REFERENCES ===============================
+\section{References}
+\subsection{}
+\begin{frame}[allowframebreaks]{References}
+  \tiny
+  \bibliographystyle{apalike}
+  \bibliography{references}
 \end{frame}
 
 \end{document}

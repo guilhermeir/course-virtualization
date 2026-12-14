@@ -1,0 +1,147 @@
+%% ================================================================
+\sectionFrame[vhost]{vhost}{Moving the data path out of QEMU}
+%% ================================================================
+
+\begin{frame}{Where does the virtio back end run?}
+  \begin{itemize}
+    \item With plain virtio, the back end is QEMU: a user-space process. Each batch of packets still needs QEMU to wake up, then \alert{system calls} to read or write \cmd{tap0}, plus copies.
+    \item Idea of \alert{vhost}: QEMU keeps the \alert{control plane} (create the device, negotiate features, set up memory and queues), and hands the \alert{data plane} (processing the rings) to someone faster.
+  \end{itemize}
+  \medskip
+  \begin{columns}[t,onlytextwidth]
+    \begin{column}{0.48\textwidth}
+      \begin{block}{vhost-net}
+        The data plane runs \alert{in the host kernel} (module \cmd{vhost\_net}, device \cmd{/dev/vhost-net}). A kernel thread \cmd{vhost-<qemu pid>} moves packets between the rings and \cmd{tap0} directly.
+      \end{block}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \begin{block}{vhost-user}
+        The data plane runs \alert{in another user-space process}, for example OVS-DPDK, connected to QEMU through a Unix socket. It reads and writes the rings in shared memory.
+      \end{block}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{vhost-net: how it is wired}
+  \begin{columns}[c,onlytextwidth]
+    \begin{column}{0.45\textwidth}
+      \small
+      \begin{enumerate}
+        \item QEMU opens \cmd{/dev/vhost-net} and tells it where guest memory and the virtqueues are.
+        \item QEMU gives it two \alert{eventfds} per queue: one registered with KVM as an \alert{ioeventfd} (kicks), one as an \alert{irqfd} (interrupts), and the tap's file descriptor.
+        \item From now on, a kick wakes the vhost thread directly, inside the kernel. It processes the rings, talks to \cmd{tap0}, and signals the irqfd.
+        \item QEMU is \alert{no longer on the packet path}.
+      \end{enumerate}
+    \end{column}
+    \begin{column}{0.52\textwidth}
+      \centering
+      \begin{tikzpicture}
+        \node[region, fill=vcLightGreen!50, minimum width=62mm, minimum height=9mm] (g) at (0,2.1) {};
+        \node[lbl, anchor=north west] at (g.north west) {guest};
+        \node[gbox] (drv) at (-1.3,2.05) {virtio\_net driver};
+        \node[ybox] (vq) at (1.0,2.05) {virtqueues};
+        \node[ubox, text width=17mm] (q) at (2.45,1.05) {QEMU:\\control plane};
+        \draw[vcMid, dashed] (-3.2,0.6) -- (3.2,0.6);
+        \node[lbl, anchor=east] at (3.2,0.45) {host kernel};
+        \node[kbox] (kvm) at (-2.0,-0.1) {KVM};
+        \node[kbox, fill=vcYellow] (vh) at (0.6,-0.1) {vhost-\textit{pid} thread};
+        \node[kbox, fill=vcYellow] (tap) at (0.6,-1.15) {tap0};
+        \draw[pkt] (drv.south -| kvm.north) -- node[left, font=\tiny, text=iritBlue] {kick} (kvm.north);
+        \draw[arr, iritOrange] (kvm) -- node[above, font=\tiny] {ioeventfd} (vh);
+        \draw[arr, vcGreen] ([yshift=-1.5mm]vh.west) -- node[below, font=\tiny] {irqfd} ([yshift=-1.5mm]kvm.east);
+        \draw[arr, <->] (vh.north -| vq.south) -- node[right, font=\tiny] {rings} (vq.south);
+        \draw[arr, <->] (vh) -- (tap);
+      \end{tikzpicture}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Three data paths compared}
+  \centering
+  \begin{tikzpicture}
+    \tikzset{c/.style={box, minimum width=24mm, font=\tiny}}
+    \foreach \x/\t in {0/{Emulated e1000}, 4.2/{virtio, back end in QEMU}, 8.4/{virtio with vhost-net}} \node[rlbl] at (\x,2.55) {\t};
+    \fill[vcLightGreen!40] (-2.0,1.75) rectangle (10.4,2.25);
+    \fill[vcLightOrange!40] (-2.0,0.6) rectangle (10.4,1.45);
+    \fill[vcLightBlue!40] (-2.0,-1.6) rectangle (10.4,0.45);
+    \node[lbl, anchor=west, rotate=90] at (-1.75,1.75) {guest};
+    \node[lbl, anchor=west, rotate=90] at (-1.75,0.62) {user};
+    \node[lbl, anchor=west, rotate=90] at (-1.75,-1.3) {kernel};
+    % e1000
+    \node[c, fill=vcLightGreen] (a1) at (0,2) {e1000 driver};
+    \node[c, fill=vcLightBlue] (a2) at (0,0.1) {KVM: VM exit};
+    \node[c, fill=vcLightOrange] (a3) at (0,1.0) {QEMU: e1000 model};
+    \node[c, fill=vcLightBlue] (a4) at (0,-0.75) {tap0};
+    \node[c, fill=vcLightBlue] (a5) at (0,-1.3) {bridge};
+    \draw[pkt] (a1.west) -- ++(-0.25,0) |- (a2.west);
+    \draw[pkt] ($(a2.north)+(0.4,0)$) -- ($(a3.south)+(0.4,0)$);
+    \draw[pkt] ($(a3.south)+(-0.4,0)$) -- ($(a4.north)+(-0.4,0)$);
+    \draw[arr] (a4) -- (a5);
+    \node[font=\tiny, text=iritOrange, align=center] at (0,-1.95) {exit per register access};
+    % virtio qemu
+    \node[c, fill=vcLightGreen] (b1) at (4.2,2) {virtio\_net + rings};
+    \node[c, fill=vcLightBlue] (b2) at (4.2,0.1) {KVM: ioeventfd};
+    \node[c, fill=vcLightOrange] (b3) at (4.2,1.0) {QEMU: virtio-net};
+    \node[c, fill=vcLightBlue] (b4) at (4.2,-0.75) {tap0};
+    \node[c, fill=vcLightBlue] (b5) at (4.2,-1.3) {bridge};
+    \draw[pkt] (b1.west) -- ++(-0.25,0) |- (b2.west);
+    \draw[pkt] ($(b2.north)+(0.4,0)$) -- ($(b3.south)+(0.4,0)$);
+    \draw[pkt] ($(b3.south)+(-0.4,0)$) -- ($(b4.north)+(-0.4,0)$);
+    \draw[arr] (b4) -- (b5);
+    \node[font=\tiny, text=iritOrange, align=center] at (4.2,-1.95) {one wake-up per batch, syscalls};
+    % vhost
+    \node[c, fill=vcLightGreen] (c1) at (8.4,2) {virtio\_net + rings};
+    \node[c, fill=vcLightBlue] (c2) at (8.4,0.1) {KVM $\to$ vhost thread};
+    \node[c, fill=white, draw=vcMid, text=vcMid] (c3) at (8.4,1.0) {QEMU (not involved)};
+    \node[c, fill=vcLightBlue] (c4) at (8.4,-0.75) {tap0};
+    \node[c, fill=vcLightBlue] (c5) at (8.4,-1.3) {bridge};
+    \draw[pkt] (c1.west) -- ++(-0.25,0) |- (c2.west);
+    \draw[pkt] (c2) -- (c4);
+    \draw[arr] (c4) -- (c5);
+    \node[font=\tiny, text=vcGreen, align=center] at (8.4,-1.95) {stays in the kernel};
+  \end{tikzpicture}
+\end{frame}
+
+\begin{frame}{vhost-user: a user-space switch}
+  \begin{columns}[c,onlytextwidth]
+    \begin{column}{0.5\textwidth}
+      \begin{itemize}
+        \item The guest's virtqueues are processed by a user-space \alert{virtual switch} running on the host, e.g.\ \alert{OVS-DPDK} or VPP.
+        \item \alert{DPDK} drives the physical NIC from user space too, by \alert{polling}: dedicated CPU cores spin on the rings, no interrupts and no system calls.
+        \item The kernel is bypassed completely. Very high packet rates, at the cost of cores that are always busy.
+        \item Typical in telecom and NFV (virtual routers, 5G user plane).
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.47\textwidth}
+      \centering
+      \begin{tikzpicture}
+        \node[gbox, minimum width=20mm] (v1) at (-1.2,1.8) {VM 1};
+        \node[gbox, minimum width=20mm] (v2) at (1.2,1.8) {VM 2};
+        \node[ubox, minimum width=50mm, minimum height=8mm] (sw) at (0,0.5) {OVS-DPDK (polling cores)};
+        \draw[vcMid, dashed] (-2.7,-0.2) -- (2.7,-0.2);
+        \node[lbl, anchor=east] at (2.7,-0.35) {kernel bypassed};
+        \node[pbox, minimum width=50mm] (nic) at (0,-0.95) {physical NIC (DPDK driver)};
+        \draw[pkt, <->] (v1) -- node[left, font=\tiny, text=iritBlue] {vhost-user} (v1 |- sw.north);
+        \draw[pkt, <->] (v2) -- (v2 |- sw.north);
+        \draw[pkt, <->] (sw) -- (nic);
+      \end{tikzpicture}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Summary: how a VM's packets reach the host}
+  \scriptsize
+  \begin{tabular}{@{}L{0.2\textwidth}L{0.22\textwidth}L{0.29\textwidth}L{0.19\textwidth}@{}}
+    \toprule
+    \textbf{Option} & \textbf{Data plane runs in} & \textbf{Cost per packet} & \textbf{Use} \\
+    \midrule
+    Emulated NIC (e1000) & QEMU & several VM exits and exits to QEMU & compatibility \\
+    virtio, QEMU back end & QEMU & shared memory; a wake-up and system calls per batch & simple setups \\
+    \hl{virtio + vhost-net} & host kernel & shared memory; stays in the kernel & \hl{default with libvirt} \\
+    virtio + vhost-user & user-space switch (DPDK) & polling, no kernel & NFV, telecom \\
+    SR-IOV & physical NIC & the VM drives a slice of the real NIC (a VF) directly & highest performance \\
+    \bottomrule
+  \end{tabular}
+  \bigskip
+  \takeaway{Each step removes a crossing: guest $\to$ QEMU, then user $\to$ kernel, then the kernel itself. The virtio rings stay the same.}
+\end{frame}

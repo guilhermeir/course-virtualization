@@ -1,0 +1,194 @@
+%% ================================================================
+\sectionFrame[VM networking]{VM networking}{tap devices, bridges and virtual switches}
+%% ================================================================
+
+\begin{frame}{The building blocks}
+  \begin{columns}[c,onlytextwidth]
+    \begin{column}{0.48\textwidth}
+      \textbf{Inside the VM}
+      \begin{itemize}
+        \item A \alert{virtual NIC} (emulated e1000, or \alert{virtio-net}) and its driver in the guest kernel. The guest sees \cmd{eth0}.
+      \end{itemize}
+      \textbf{On the host}
+      \begin{itemize}
+        \item A \alert{tap device} (\cmd{tap0}): the VM's port on the host.
+        \item A \alert{virtual switch} that connects tap devices to each other and to the physical NIC: a \alert{Linux bridge} or \alert{Open vSwitch}.
+        \item The \alert{physical NIC} to the rest of the network.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.49\textwidth}
+      \centering
+      \begin{tikzpicture}[node distance=2.5mm]
+        \node[gbox, minimum width=34mm] (app) {guest application};
+        \node[gbox, minimum width=34mm, below=1mm of app] (drv) {virtio-net driver: \cmd{eth0}};
+        \begin{scope}[on background layer]
+          \node[region, fill=vcLightGreen!40, fit=(app)(drv), inner sep=2mm] (vm) {};
+        \end{scope}
+        \node[lbl, anchor=south east] at (vm.north east) {VM};
+        \node[ubox, minimum width=34mm, below=4mm of drv] (q) {QEMU (virtio-net device)};
+        \node[kbox, fill=vcYellow, minimum width=34mm, below=of q] (tap) {tap0};
+        \node[kbox, fill=vcYellow, minimum width=34mm, below=of tap] (br) {br0 (Linux bridge or OVS)};
+        \node[pbox, minimum width=34mm, below=of br] (nic) {eth0: physical NIC};
+        \draw[pkt, <->] (drv) -- (q); \draw[pkt, <->] (q) -- (tap); \draw[pkt, <->] (tap) -- (br); \draw[pkt, <->] (br) -- (nic);
+        \node[lbl, anchor=west] at ($(q.east)+(1mm,0)$) {host user space};
+        \node[lbl, anchor=west] at ($(tap.east)+(1mm,0)$) {host kernel};
+      \end{tikzpicture}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{The tap device}
+  \begin{columns}[c,onlytextwidth]
+    \begin{column}{0.52\textwidth}
+      \begin{itemize}
+        \item A \alert{tap} device is a virtual Ethernet interface (layer 2) whose ``wire'' is a \alert{file descriptor} held by a program.
+        \item To the host it looks like a normal NIC: it has a MAC, can be bridged, captured, given an address.
+        \item QEMU opens \cmd{/dev/net/tun}, attaches to \cmd{tap0}, then:
+        \begin{itemize}
+          \item a frame the guest sends is \alert{written} to the fd and appears as \alert{received} on \cmd{tap0};
+          \item a frame the host sends out of \cmd{tap0} is \alert{read} from the fd by QEMU and delivered to the guest.
+        \end{itemize}
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.45\textwidth}
+\begin{lstlisting}
+# a tap device usable by $USER
+sudo ip tuntap add dev tap0 mode tap \
+     user $USER
+sudo ip link set tap0 up
+ip -d link show tap0
+#  ... tun type tap ...
+\end{lstlisting}
+      \scriptsize QEMU can also create the tap itself, with a helper script, if it runs with enough privileges. In the labs we create it by hand to see every step.
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Connecting a VM to its host}
+  \begin{columns}[c,onlytextwidth]
+    \begin{column}{0.5\textwidth}
+      \textbf{On the host}
+\begin{lstlisting}
+# 1. a bridge, with the host's address on it
+ip link add br0 type bridge
+ip addr add 10.0.0.1/24 dev br0
+ip link set br0 up
+# 2. the VM's tap device, as a port of br0
+ip tuntap add dev tap0 mode tap user $USER
+ip link set tap0 master br0
+ip link set tap0 up
+# 3. start QEMU on tap0 (previous section)
+\end{lstlisting}
+      \textbf{In the guest}
+\begin{lstlisting}
+ip addr add 10.0.0.11/24 dev eth0
+ip link set eth0 up
+ping 10.0.0.1
+\end{lstlisting}
+    \end{column}
+    \begin{column}{0.47\textwidth}
+      \centering
+      \begin{tikzpicture}
+        \node[region, fill=vcLightGreen, minimum width=30mm, minimum height=11mm] (vm) at (0,2) {};
+        \node[lbl, anchor=north west] at (vm.north west) {VM};
+        \node[gbox] (ge) at (0,1.9) {eth0 10.0.0.11};
+        \node[kbox, fill=vcYellow] (tap) at (0,0.95) {tap0};
+        \node[kbox, fill=vcYellow, minimum width=44mm] (br) at (0,0) {br0 \quad 10.0.0.1/24};
+        \node[ubox, font=\tiny] (h) at (0,-0.85) {host stack (\cmd{ping} replies)};
+        \draw[pkt, <->] (ge) -- node[right, font=\tiny, text=iritBlue] {via QEMU} (tap);
+        \draw[link] (tap) -- (br);
+        \draw[link] (br) -- (h);
+        \node[solidregion, fit=(vm)(h)(br), inner sep=3mm] {};
+      \end{tikzpicture}
+      \smallskip
+
+      \scriptsize The physical NIC is not needed for VM $\leftrightarrow$ host traffic.
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Reaching the outside: bridged or NAT}
+  \begin{columns}[t,onlytextwidth]
+    \begin{column}{0.48\textwidth}
+      \centering
+      \textbf{Bridged}\par\smallskip
+      \begin{tikzpicture}
+        \node[gbox] (vm) at (0,1.5) {VM 192.168.1.50};
+        \node[kbox, fill=vcYellow, minimum width=40mm] (br) at (0,0.5) {br0};
+        \node[pbox] (nic) at (0,-0.4) {eth0 (port of br0)};
+        \node[pbox, fill=white] (lan) at (0,-1.3) {LAN 192.168.1.0/24};
+        \draw[link] (vm) -- node[right, font=\tiny] {tap0} (br); \draw[link] (br) -- (nic); \draw[link] (nic) -- (lan);
+      \end{tikzpicture}
+      \par\smallskip\raggedright\small
+      The physical NIC is added to the bridge: the VM is a host of the physical LAN, with its own address from the LAN.
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \centering
+      \textbf{Routed with NAT}\par\smallskip
+      \begin{tikzpicture}
+        \node[gbox] (vm) at (0,1.5) {VM 10.0.0.11};
+        \node[kbox, fill=vcYellow, minimum width=40mm] (br) at (0,0.5) {br0 10.0.0.1};
+        \node[kbox, fill=iritOrange, text=white] (nat) at (0,-0.4) {route + MASQUERADE};
+        \node[pbox] (lan) at (0,-1.3) {eth0 192.168.1.10};
+        \draw[link] (vm) -- node[right, font=\tiny] {tap0} (br); \draw[arr] (br) -- (nat); \draw[arr] (nat) -- (lan);
+      \end{tikzpicture}
+      \par\smallskip\raggedright\small
+      The VM lives on a private subnet behind the host, which routes and masquerades its traffic (like a home router). This is libvirt's default network.
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Open vSwitch}
+  \begin{columns}[c,onlytextwidth]
+    \begin{column}{0.48\textwidth}
+      \begin{itemize}
+        \item \alert{Open vSwitch} (OVS)~\cite{pfaff2015} is a programmable virtual switch for virtualized and cloud environments.
+        \item Like a Linux bridge, plus: VLANs, tunnels (\alert{VXLAN}, GRE, Geneve), QoS, and \alert{flow tables} programmed with \alert{OpenFlow}.
+        \item \alert{Split design}: a flow's first packet goes up to \cmd{ovs-vswitchd} (slow path), which installs a kernel cache entry; the next packets stay in the kernel (fast path).
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.49\textwidth}
+      \centering
+      \begin{tikzpicture}
+        \node[ubox, fill=white] (ctl) at (0,2.2) {SDN controller (optional)};
+        \node[ubox, minimum width=24mm] (vsd) at (-0.9,1.2) {ovs-vswitchd};
+        \node[ubox, minimum width=18mm] (db) at (1.6,1.2) {ovsdb-server};
+        \node[kbox, fill=vcYellow, minimum width=56mm, minimum height=8mm] (dp) at (0,-0.1) {kernel datapath (\cmd{openvswitch.ko}): flow cache};
+        \node[kbox] (t1) at (-1.8,-1.1) {tap0};
+        \node[kbox] (t2) at (-0.6,-1.1) {tap1};
+        \node[kbox] (vx) at (0.6,-1.1) {vxlan0};
+        \node[pbox] (e0) at (1.8,-1.1) {eth0};
+        \foreach \p in {t1,t2,vx,e0} \draw[link] (\p) -- (\p |- dp.south);
+        \draw[arr, <->] (ctl) -- node[left, font=\tiny] {OpenFlow} (vsd);
+        \draw[arr, <->] (vsd) -- (db);
+        \draw[arr] ([xshift=-3mm]vsd.south) -- node[left, font=\tiny] {install flow} ([xshift=-3mm]vsd.south |- dp.north);
+        \draw[arr, vcGreen] ([xshift=3mm]vsd.south |- dp.north) -- node[right, font=\tiny] {first packet (upcall)} ([xshift=3mm]vsd.south);
+        \node[lbl, anchor=west] at (2.3,1.65) {user space};
+        \draw[vcMid, dashed] (-2.9,0.55) -- (2.9,0.55);
+        \node[lbl, anchor=west] at (1.8,0.38) {kernel};
+      \end{tikzpicture}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Linux bridge or Open vSwitch?}
+  \small
+  \begin{tabular}{@{}L{0.24\textwidth}L{0.33\textwidth}L{0.36\textwidth}@{}}
+    \toprule
+    & \textbf{Linux bridge} & \textbf{Open vSwitch} \\
+    \midrule
+    Forwarding & MAC learning only & MAC learning (\cmd{NORMAL} action) or any OpenFlow rule \\
+    Match fields & destination MAC & L2--L4 headers, ports, tunnel IDs, \dots \\
+    Tunnels & separate devices (\cmd{vxlan}) as ports & built-in tunnel ports \\
+    Control & \cmd{ip}, \cmd{bridge} & \cmd{ovs-vsctl}, \cmd{ovs-ofctl}, SDN controller \\
+    Used by & Docker, libvirt default, Flannel & OpenStack, OVN, many cloud platforms \\
+    \bottomrule
+  \end{tabular}
+\begin{lstlisting}
+sudo ovs-vsctl add-br ovsbr0
+sudo ovs-vsctl add-port ovsbr0 tap0
+sudo ovs-vsctl set port tap0 tag=10      # tap0 becomes an access port in VLAN 10
+sudo ovs-ofctl add-flow ovsbr0 "priority=100,icmp,actions=drop"
+sudo ovs-ofctl dump-flows ovsbr0         # rules with packet counters
+\end{lstlisting}
+\end{frame}

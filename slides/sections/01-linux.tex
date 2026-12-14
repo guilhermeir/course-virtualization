@@ -1,0 +1,174 @@
+%% ================================================================
+\sectionFrame[Linux essentials]{Linux essentials}{Kernel, user space and modules}
+%% ================================================================
+
+\begin{frame}{The Linux kernel}
+  \begin{columns}[c,onlytextwidth]
+    \begin{column}{0.55\textwidth}
+      \begin{itemize}
+        \item The kernel is the core of the operating system.
+        \item It \alert{manages the hardware}: CPU, memory, devices.
+        \item It \alert{provides services}: process scheduling, memory management, file systems, networking, drivers.
+        \item It is the \alert{interface} between applications and hardware: applications never touch the hardware directly.
+        \item It is organised in subsystems, themselves split into components.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.42\textwidth}
+      \centering
+      \begin{tikzpicture}[node distance=1.5mm]
+        \node[ubox, text width=43mm] (apps) {Applications (ssh, QEMU, \dots)};
+        \node[ubox, text width=43mm, below=of apps] (libs) {Libraries (glibc, \dots)};
+        \node[kbox, text width=43mm, minimum height=9mm, below=5mm of libs] (k) {\textbf{Linux kernel}\\scheduler, memory, VFS,\\network stack, drivers};
+        \node[pbox, text width=43mm, below=of k] (hw) {Hardware: CPU, RAM, NIC, disk};
+        \draw[dashed, iritOrange, line width=0.8pt] ($(libs.south west)+(-2mm,-2.5mm)$) -- ($(libs.south east)+(2mm,-2.5mm)$)
+          node[pos=0.5, above, font=\tiny\bfseries, text=iritOrange, fill=white, inner sep=1pt] {system call interface};
+        \node[lbl, anchor=west] at ($(apps.north east)+(1mm,0)$) {user space};
+        \node[lbl, anchor=west] at ($(k.north east)+(1mm,0)$) {kernel space};
+      \end{tikzpicture}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{User space and kernel space}
+  \begin{columns}[c,onlytextwidth]
+    \begin{column}{0.56\textwidth}
+      \begin{itemize}
+        \item \alert{User space} is where ordinary programs run, each in its own protected memory.
+        \item \alert{Kernel space} has full access to hardware and to all memory.
+        \item The CPU enforces the split with \alert{privilege levels} (on x86: ring 3 for user, ring 0 for the kernel).
+        \item A program asks the kernel for a service with a \alert{system call}: a controlled switch to kernel mode and back.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.41\textwidth}
+\begin{lstlisting}
+$ strace -e trace=socket,sendto \
+    ping -c1 10.0.0.2
+socket(AF_INET, SOCK_DGRAM,
+       IPPROTO_ICMP) = 3
+sendto(3, "\10\0...", 64, 0,
+       {sin_family=AF_INET,
+        sin_addr=inet_addr("10.0.0.2")},
+       16) = 64
+\end{lstlisting}
+      \scriptsize\cmd{strace} lists the system calls a program makes: here \cmd{ping} opens a socket and sends one ICMP message.
+    \end{column}
+  \end{columns}
+  \vfill
+  \takeaway{Keep this boundary in mind: every crossing costs time. Fast virtual networking is largely about avoiding crossings.}
+\end{frame}
+
+\begin{frame}{Kernel subsystems}
+  \centering
+  \begin{tikzpicture}[node distance=2mm]
+    \node[kbox, fill=vcYellow, minimum width=128mm] (sci) {System call interface};
+    \node[kbox, minimum width=24mm, minimum height=16mm, below=3mm of sci.south west, anchor=north west] (proc) {Process\\management\\\tiny scheduler, signals};
+    \node[kbox, minimum width=24mm, minimum height=16mm, right=of proc] (mem) {Memory\\management\\\tiny virtual memory, paging};
+    \node[kbox, minimum width=24mm, minimum height=16mm, right=of mem] (vfs) {Virtual file\\system\\\tiny files, \cmd{/proc}, \cmd{/sys}};
+    \node[kbox, fill=vcLightOrange, minimum width=24mm, minimum height=16mm, right=of vfs] (net) {\textbf{Networking}\\\tiny sockets, TCP/UDP, IP,\\\tiny netfilter, bridge};
+    \node[kbox, minimum width=24mm, minimum height=16mm, right=of net] (dev) {Device\\drivers\\\tiny NIC, disk, \cmd{kvm}};
+    \node[pbox, minimum width=128mm, below=3mm of mem.south west, anchor=north west, xshift=-26mm] (hw) {Hardware: CPU \quad RAM \quad NIC \quad disks \quad interrupts};
+  \end{tikzpicture}
+  \vfill
+  \begin{itemize}
+    \item In this course we live mostly in the \alert{networking} subsystem and in a few \alert{drivers}: \cmd{tun}, \cmd{bridge}, \cmd{veth}, \cmd{vxlan}, \cmd{kvm}, \cmd{vhost\_net}.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Kernel modules}
+  \begin{columns}[t,onlytextwidth]
+    \begin{column}{0.48\textwidth}
+      \begin{itemize}
+        \item A \alert{module} is a piece of kernel code loaded at run time, without rebooting.
+        \item Modules provide drivers, file systems, network features; once loaded, they run with full kernel privileges.
+        \item Most features in this course are modules:
+      \end{itemize}
+      \scriptsize
+      \begin{tabular}{@{}ll@{}}
+        \cmd{kvm}, \cmd{kvm\_intel} & hardware virtualization \\
+        \cmd{tun} & tap and tun devices \\
+        \cmd{bridge}, \cmd{veth} & Linux bridge, veth pairs \\
+        \cmd{openvswitch} & Open vSwitch datapath \\
+        \cmd{vxlan} & VXLAN tunnels \\
+        \cmd{vhost\_net} & in-kernel virtio-net backend \\
+        \cmd{br\_netfilter} & iptables on bridged traffic \\
+      \end{tabular}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+\begin{lstlisting}
+# list loaded modules
+$ lsmod | grep kvm
+kvm_intel   397312  0
+kvm        1404928  1 kvm_intel
+
+# information about a module
+$ modinfo vxlan
+
+# load a module and its dependencies
+$ sudo modprobe vhost_net
+
+# unload it
+$ sudo modprobe -r vhost_net
+\end{lstlisting}
+      \scriptsize\cmd{insmod}/\cmd{rmmod} also exist, but they do not resolve dependencies: prefer \cmd{modprobe}.
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Everything is a file}
+  The kernel exposes its state and its devices as files:
+  \medskip
+
+  \small\begin{tabular}{@{}L{0.12\textwidth}L{0.34\textwidth}L{0.48\textwidth}@{}}
+    \toprule
+    \textbf{Tree} & \textbf{Content} & \textbf{Examples in this course} \\
+    \midrule
+    \cmd{/proc} & processes and kernel information & \cmd{/proc/<pid>/ns/net}, \cmd{/proc/interrupts} \\
+    \cmd{/proc/sys} & tunable kernel parameters & \cmd{/proc/sys/net/ipv4/ip\_forward} \\
+    \cmd{/sys} & devices and drivers & \cmd{/sys/class/net/eth0/mtu} \\
+    \cmd{/dev} & device files & \cmd{/dev/kvm}, \cmd{/dev/net/tun}, \cmd{/dev/vhost-net} \\
+    \bottomrule
+  \end{tabular}
+  \bigskip
+
+  \begin{itemize}
+    \item QEMU controls KVM by opening \cmd{/dev/kvm} and calling \cmd{ioctl()} on it.
+    \item A tap device is created by opening \cmd{/dev/net/tun}; QEMU then reads and writes Ethernet frames on the file descriptor.
+    \item \cmd{sysctl net.ipv4.ip\_forward=1} is the same as writing \cmd{1} into \cmd{/proc/sys/net/ipv4/ip\_forward}.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{One tool for (almost) everything: \texttt{ip}}
+  \begin{columns}[t,onlytextwidth]
+    \begin{column}{0.49\textwidth}
+\begin{lstlisting}
+# interfaces (layer 2)
+ip link show
+ip link add br0 type bridge
+ip link set eth1 master br0
+ip link set br0 up
+
+# addresses (layer 3)
+ip addr add 10.0.0.1/24 dev br0
+ip addr show dev br0
+\end{lstlisting}
+    \end{column}
+    \begin{column}{0.49\textwidth}
+\begin{lstlisting}
+# routing table
+ip route
+ip route add 10.1.0.0/24 via 10.0.0.254
+
+# neighbour (ARP) table
+ip neigh show
+
+# network namespaces
+ip netns add red
+ip netns exec red ip link
+
+# bridge forwarding table
+bridge fdb show br br0
+\end{lstlisting}
+    \end{column}
+  \end{columns}
+  \small Add \cmd{-d} (details) to see the type of an interface, and \cmd{-br} (brief) for a compact view. Changes made with \cmd{ip} are not persistent: they disappear at reboot.
+\end{frame}

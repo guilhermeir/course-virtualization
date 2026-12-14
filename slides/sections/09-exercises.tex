@@ -1,0 +1,219 @@
+%% ================================================================
+\sectionFrame[Exercises]{Putting it together}{Three networking exercises}
+%% ================================================================
+
+\begin{frame}{How to answer the exercises}
+  For each scenario:
+  \begin{enumerate}
+    \item \alert{Draw} the networking components: VM interfaces, tap devices, bridges, physical NICs, links.
+    \item \alert{Configure}: list the commands or settings needed (addresses, bridges, routes).
+    \item \alert{Trace the data plane}: follow one \cmd{ping} (ARP request, echo request, echo reply) hop by hop, saying at each hop which table or structure is used: ARP table, bridge FDB, routing table, virtio ring.
+  \end{enumerate}
+  \bigskip
+  \takeaway{The suggested solutions follow each exercise. Try the exercise first.}
+\end{frame}
+
+%% ---------------------------------------------------------------- 1
+\begin{frame}{Exercise 1: VM $\leftrightarrow$ host}
+  We want a virtual machine (VM) to communicate with its host physical machine (PM): the VM must be able to \cmd{ping} the PM.
+  \medskip
+  \begin{enumerate}
+    \item Draw a diagram showing the networking components.
+    \item Explain the configuration needed to allow this communication.
+    \item Explain the data plane: the trajectory of the ping packets.
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}{Solution 1: components and configuration}
+  \begin{columns}[c,onlytextwidth]
+    \begin{column}{0.42\textwidth}
+      \centering
+      \begin{tikzpicture}
+        \node[solidregion, minimum width=52mm, minimum height=50mm] (pm) at (0,0) {};
+        \node[rlbl, anchor=north west] at (pm.north west) {PM};
+        \node[region, fill=vcLightGreen, minimum width=40mm, minimum height=10mm] (vm) at (0,1.65) {};
+        \node[lbl, anchor=north west] at (vm.north west) {VM};
+        \node[gbox] (ge) at (0,1.55) {eth0 (virtio) 10.0.0.11};
+        \node[ubox] (q) at (0,0.6) {QEMU / vhost-net};
+        \node[kbox, fill=vcYellow] (tap) at (0,-0.25) {tap0};
+        \node[kbox, fill=vcYellow, minimum width=40mm] (br) at (0,-1.1) {br0 \quad 10.0.0.1/24};
+        \node[ubox, font=\tiny] (st) at (0,-1.9) {host IP stack};
+        \draw[link] (ge) -- (q); \draw[link] (q) -- (tap); \draw[link] (tap) -- (br); \draw[link] (br) -- (st);
+      \end{tikzpicture}
+    \end{column}
+    \begin{column}{0.55\textwidth}
+      \small
+      \textbf{Host}
+      \begin{itemize}
+        \item create \cmd{br0}, give it 10.0.0.1/24, bring it up;
+        \item create \cmd{tap0}, attach it to \cmd{br0}, bring it up;
+        \item start QEMU with \cmd{-netdev tap,ifname=tap0,\dots}\\and \cmd{-device virtio-net-pci,\dots}
+      \end{itemize}
+      \textbf{Guest}
+      \begin{itemize}
+        \item give \cmd{eth0} 10.0.0.11/24 and bring it up.
+      \end{itemize}
+      \medskip
+      \scriptsize Both ends are on the same subnet, so no routing and no physical NIC are needed. The host takes part through \cmd{br0}'s address.
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Solution 1: the data plane}
+  \small
+  \begin{enumerate}
+    \item In the VM, \cmd{ping 10.0.0.1}: the destination is on-link, but its MAC is unknown. The guest sends an \alert{ARP request} (broadcast).
+    \item The virtio driver puts the frame in the \alert{transmit queue} and kicks; vhost-net (or QEMU) takes it and writes it to \cmd{tap0}.
+    \item \cmd{tap0} is a port of \cmd{br0}: the bridge \alert{learns} ``VM MAC $\to$ port tap0'' and floods the broadcast; the host stack, owner of 10.0.0.1, sees it and sends an \alert{ARP reply}.
+    \item The reply goes out through \cmd{br0}; the FDB says the VM is behind \cmd{tap0}; vhost puts it in a \alert{receive buffer} of the guest and raises an interrupt.
+    \item The guest now knows the MAC and sends the \alert{ICMP echo request} along the same path. The host stack (netfilter INPUT) answers with an \alert{echo reply}, back along the same path.
+  \end{enumerate}
+  \medskip
+  \takeaway{Which tables are used: guest ARP table, virtio rings, bridge FDB, host ARP table. Check them with \cmd{ip neigh}, \cmd{bridge fdb}, \cmd{tcpdump -i tap0}.}
+\end{frame}
+
+%% ---------------------------------------------------------------- 2
+\begin{frame}{Exercise 2: VM $\leftrightarrow$ VM on the same host}
+  We want two virtual machines hosted by the same physical machine to communicate: VM~1 must be able to \cmd{ping} VM~2.
+  \medskip
+  \begin{enumerate}
+    \item Draw a diagram showing the networking components.
+    \item Explain the configuration needed to allow this communication.
+    \item Explain the data plane: the trajectory of the ping packets.
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}{Solution 2}
+  \begin{columns}[c,onlytextwidth]
+    \begin{column}{0.44\textwidth}
+      \centering
+      \begin{tikzpicture}
+        \node[solidregion, minimum width=56mm, minimum height=40mm] (pm) at (0,0) {};
+        \node[rlbl, anchor=north west] at (pm.north west) {PM};
+        \foreach \x/\n/\a/\t in {-1.3/1/11/0, 1.3/2/12/1} {
+          \node[region, fill=vcLightGreen, minimum width=22mm, minimum height=9mm] (vm\n) at (\x,1.15) {};
+          \node[lbl, anchor=north west] at (vm\n.north west) {VM \n};
+          \node[gbox, font=\tiny] (e\n) at (\x,1.05) {eth0 10.0.0.\a};
+          \node[kbox, fill=vcYellow] (t\n) at (\x,0.0) {tap\t};
+          \draw[link] (e\n) -- node[right, font=\tiny] {vhost} (t\n);
+        }
+        \node[kbox, fill=vcYellow, minimum width=46mm] (br) at (0,-1.1) {br0 (or an OVS bridge)};
+        \draw[link] (t1) -- (t1 |- br.north); \draw[link] (t2) -- (t2 |- br.north);
+        \draw[pkt] ($(t1.south)+(0.15,0)$) -- ($(t1 |- br.north)+(0.15,0)$) -- ($(t2 |- br.north)+(-0.15,0)$) -- ($(t2.south)+(-0.15,0)$);
+      \end{tikzpicture}
+    \end{column}
+    \begin{column}{0.53\textwidth}
+      \small
+      \textbf{Configuration}
+      \begin{itemize}
+        \item one tap per VM (\cmd{tap0}, \cmd{tap1}), both ports of \cmd{br0};
+        \item VMs on the same subnet: 10.0.0.11/24 and 10.0.0.12/24;
+        \item \alert{distinct MAC addresses} for the two virtual NICs.
+      \end{itemize}
+      \textbf{Data plane}
+      \begin{itemize}
+        \item VM~1's ARP request is flooded by \cmd{br0} to \cmd{tap1}; VM~2 replies.
+        \item \cmd{br0} learns both MACs, then \alert{forwards} echo request and reply between \cmd{tap0} and \cmd{tap1}.
+        \item The host's IP stack is not involved: traffic never leaves the host.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+%% ---------------------------------------------------------------- 3
+\begin{frame}{Exercise 3: VM $\leftrightarrow$ VM on two hosts}
+  We want two virtual machines hosted by different physical machines to communicate: VM~1 on PM~1 must be able to \cmd{ping} VM~2 on PM~2. The PMs are \alert{directly connected} by a physical link.
+  \medskip
+  \begin{enumerate}
+    \item Draw a diagram showing the networking components.
+    \item Explain the configuration needed to allow this communication.
+    \item Explain the data plane: the trajectory of the ping packets.
+    \item How does it change if the PMs are connected through an \alert{L2 switch}? Through an \alert{L3 switch} (router)?
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}{Solution 3a: one bridged layer 2 segment}
+  \begin{columns}[c,onlytextwidth]
+    \begin{column}{0.5\textwidth}
+      \centering
+      \begin{tikzpicture}
+        \foreach \x/\n/\a in {-1.55/1/11, 1.55/2/12} {
+          \node[solidregion, minimum width=28mm, minimum height=38mm] (pm\n) at (\x,0) {};
+          \node[rlbl, anchor=north west] at (pm\n.north west) {PM \n};
+          \node[gbox, font=\tiny] (e\n) at (\x,1.15) {VM \n: 10.0.0.\a};
+          \node[kbox, fill=vcYellow] (t\n) at (\x,0.35) {tap0};
+          \node[kbox, fill=vcYellow, minimum width=22mm] (b\n) at (\x,-0.45) {br0};
+          \node[pbox] (n\n) at (\x,-1.25) {eth1};
+          \draw[link] (e\n) -- (t\n); \draw[link] (t\n) -- (b\n); \draw[link] (b\n) -- (n\n);
+        }
+        \draw[link, line width=1.5pt] (n1) -- node[below, font=\tiny] {cable} (n2);
+      \end{tikzpicture}
+    \end{column}
+    \begin{column}{0.47\textwidth}
+      \small
+      \begin{itemize}
+        \item On each PM, add the physical NIC \cmd{eth1} to \cmd{br0}, next to \cmd{tap0}.
+        \item The two bridges and the cable form \alert{one Ethernet segment}: the VMs are on the same subnet, as if plugged into the same switch.
+        \item Data plane: VM~1 $\to$ \cmd{tap0} $\to$ \cmd{br0} $\to$ \cmd{eth1} $\to$ cable $\to$ \cmd{eth1} $\to$ \cmd{br0} $\to$ \cmd{tap0} $\to$ VM~2. Frames cross the cable \alert{unchanged}, with the VMs' own MAC addresses.
+        \item Both bridges learn the MAC of the remote VM on their \cmd{eth1} port.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Solution 3b: routing between the hosts}
+  \begin{columns}[c,onlytextwidth]
+    \begin{column}{0.5\textwidth}
+      \centering
+      \begin{tikzpicture}
+        \foreach \x/\n/\s in {-1.55/1/1, 1.55/2/2} {
+          \node[solidregion, minimum width=28mm, minimum height=38mm] (pm\n) at (\x,0) {};
+          \node[rlbl, anchor=north west] at (pm\n.north west) {PM \n};
+          \node[gbox, font=\tiny] (e\n) at (\x,1.15) {VM \n: 10.0.\s.11};
+          \node[kbox, fill=vcYellow, font=\tiny] (b\n) at (\x,0.25) {br0 10.0.\s.1};
+          \node[kbox, fill=iritOrange, text=white, font=\tiny] (r\n) at (\x,-0.5) {routing};
+          \node[pbox, font=\tiny] (n\n) at (\x,-1.25) {eth1 192.168.0.\n};
+          \draw[link] (e\n) -- node[right, font=\tiny] {tap0} (b\n); \draw[link] (b\n) -- (r\n); \draw[link] (r\n) -- (n\n);
+        }
+        \draw[link, line width=1.5pt] (n1) -- (n2);
+      \end{tikzpicture}
+    \end{column}
+    \begin{column}{0.47\textwidth}
+      \small
+      \begin{itemize}
+        \item Each PM has its \alert{own VM subnet} (10.0.1.0/24, 10.0.2.0/24); the link has its own (192.168.0.0/30).
+        \item Each PM forwards (\cmd{ip\_forward=1}) and has a route to the other VM subnet:\\
+        PM~1: \cmd{ip route add 10.0.2.0/24 via 192.168.0.2}
+        \item VMs use their \cmd{br0} address as default gateway.
+        \item Data plane: VM~1 $\to$ PM~1 routes $\to$ cable $\to$ PM~2 routes $\to$ VM~2. MAC addresses are \alert{rewritten} at each hop; IP addresses are not.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Solution 3c: through an L2 or an L3 switch}
+  \begin{columns}[t,onlytextwidth]
+    \begin{column}{0.48\textwidth}
+      \begin{block}{L2 switch between the PMs}
+        \small
+        \begin{itemize}
+          \item Solution 3a still works: the switch extends the segment and learns the VMs' MACs.
+          \item The switch's MAC table grows with every VM in the network.
+          \item Separating tenants needs \alert{VLANs}: only 4094 IDs.
+        \end{itemize}
+      \end{block}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \begin{block}{L3 switch (router) between the PMs}
+        \small
+        \begin{itemize}
+          \item A router ends the broadcast domain: \alert{3a no longer works}; ARP requests do not cross it.
+          \item 3b works if the router knows every VM subnet and where it lives.
+          \item A VM that moves to another PM must \alert{change its address}.
+        \end{itemize}
+      \end{block}
+    \end{column}
+  \end{columns}
+  \bigskip
+  \takeaway{What we want: the scale of an L3 network \alert{and} the flexibility of a shared L2 segment. Answer: carry layer 2 frames inside layer 3 packets, an \alert{overlay}.}
+\end{frame}

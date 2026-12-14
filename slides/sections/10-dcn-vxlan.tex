@@ -1,0 +1,260 @@
+%% ================================================================
+\sectionFrame[DCN and VXLAN]{Data centre networks and VXLAN}{Stretching layer 2 over layer 3}
+%% ================================================================
+
+\begin{frame}{Data centre networks: requirements}
+  \begin{columns}[c,onlytextwidth]
+    \begin{column}{0.52\textwidth}
+      \begin{itemize}
+        \item \alert{Scale}: tens of thousands to hundreds of thousands of servers per site, each hosting many VMs or containers.
+        \item \alert{Multi-tenancy}: many customers share the infrastructure; each needs isolated networks, with overlapping addresses.
+        \item \alert{Mobility}: VMs are created, deleted and migrated between servers all the time, and should keep their addresses.
+        \item \alert{Performance}: 25--100\,Gb/s per server, 400--800\,Gb/s between switches; low, predictable latency (microseconds per switch hop).
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.45\textwidth}
+      \centering
+      \begin{tikzpicture}
+        \foreach \i in {0,...,3} \node[kbox, fill=vcYellow, minimum width=10mm] (s\i) at (\i*1.3-1.95,1.6) {spine};
+        \foreach \i in {0,...,5} {
+          \node[kbox, minimum width=8mm] (l\i) at (\i*0.95-2.375,0.2) {leaf};
+          \foreach \j in {0,...,3} \draw[link, line width=0.4pt] (l\i.north) -- (s\j.south);
+          \foreach \k in {0,1,2} \node[pbox, minimum width=7mm, minimum height=2.2mm, inner sep=0pt, font=\tiny] at (\i*0.95-2.375,-0.35-\k*0.3) {};
+        }
+        \node[lbl] at (0,-1.4) {servers in racks; each leaf is a top-of-rack switch};
+      \end{tikzpicture}
+      \par\scriptsize \alert{Leaf--spine}: every leaf connects to every spine. Any two servers are at most \alert{leaf--spine--leaf} apart, over many equal-cost paths.
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Layer 2 or layer 3 in the fabric?}
+  \small
+  \begin{tabular}{@{}L{0.14\textwidth}L{0.39\textwidth}L{0.39\textwidth}@{}}
+    \toprule
+    & \textbf{Layer 2 (switched) fabric} & \textbf{Layer 3 (routed) fabric} \\
+    \midrule
+    Strengths & transparent: all VMs in one segment; \alert{simple VM mobility}; low protocol overhead & \alert{scales}; all links used at once (ECMP); failures stay local; mature routing protocols (BGP) \\
+    \addlinespace
+    Weaknesses & broadcast and flooding grow with the network; spanning tree blocks redundant links; every switch learns every MAC; only 4094 VLANs & a VM's address is tied to its rack: \alert{moving a VM means renumbering it}; no shared L2 segment for tenants \\
+    \bottomrule
+  \end{tabular}
+  \bigskip
+
+  \takeaway{Modern data centres build a routed (L3) \alert{underlay}, and give tenants virtual L2 networks on top of it: an \alert{overlay}.}
+\end{frame}
+
+\begin{frame}{Underlay and overlay}
+  \centering
+  \begin{tikzpicture}
+    \node[region, fill=vcLightGreen!50, minimum width=120mm, minimum height=10mm] (ov) at (0,1.4) {};
+    \node[rlbl, anchor=west] at (ov.west) {overlay};
+    \node[gbox] (a) at (-2.5,1.4) {VM A};
+    \node[gbox] (b) at (2.5,1.4) {VM B};
+    \draw[link, dashed, line width=1.2pt, vcGreen] (a) -- node[above, font=\tiny] {virtual L2 segment (VNI 100)} (b);
+    \node[kbox, fill=vcYellow] (v1) at (-2.5,0.2) {VTEP 1\\192.168.1.10};
+    \node[kbox, fill=vcYellow] (v2) at (2.5,0.2) {VTEP 2\\192.168.7.20};
+    \draw[link] (a) -- (v1); \draw[link] (b) -- (v2);
+    \node[region, fill=vcLightBlue!50, minimum width=120mm, minimum height=13mm] (un) at (0,-1.15) {};
+    \node[rlbl, anchor=west] at (un.west) {underlay};
+    \node[pbox] (r1) at (-1.2,-1.15) {leaf};
+    \node[pbox] (r2) at (0,-1.15) {spine};
+    \node[pbox] (r3) at (1.2,-1.15) {leaf};
+    \draw[link] (v1) |- (r1); \draw[link] (r1) -- (r2) -- (r3); \draw[link] (r3) -| (v2);
+    \node[lbl, anchor=east] at (un.east) {routed IP fabric};
+  \end{tikzpicture}
+  \medskip
+  \begin{itemize}
+    \item \alert{Underlay}: the physical network. It only routes IP packets between servers and knows nothing about VMs.
+    \item \alert{Overlay}: virtual networks for tenants, built by \alert{encapsulating} their frames in underlay packets.
+    \item A \alert{VTEP} (tunnel end point) encapsulates and decapsulates. It lives in the hypervisor (Linux, OVS) or in a leaf switch.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{VXLAN to the rescue}
+  \alert{VXLAN} (Virtual eXtensible LAN, RFC 7348~\cite{rfc7348}) carries Ethernet frames inside UDP/IP packets.
+  \medskip
+  \begin{itemize}
+    \item \alert{Scalability}: a 24-bit identifier, the \alert{VNI} (VXLAN Network Identifier): about 16 million segments, against 4094 VLANs.
+    \item \alert{Isolation}: each tenant network has its own VNI, its own broadcast domain, and can reuse the same IP addresses as other tenants.
+    \item \alert{Mobility}: a VM keeps its MAC and IP address wherever it runs; only the mapping ``MAC $\to$ VTEP'' changes.
+    \item \alert{Underlay independence}: the fabric only sees UDP/IP between VTEPs; it can be fully routed, use ECMP over all links, and be managed separately from tenant networks.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{The VXLAN packet}
+  \centering
+  \begin{tikzpicture}
+    \tikzset{f/.style={hdr, minimum height=8mm}}
+    \node[f, fill=vcLightBlue, minimum width=19mm] (oe) at (0,0) {outer Ethernet\\14\,B};
+    \node[f, fill=vcLightBlue, minimum width=19mm, right=0pt of oe] (oi) {outer IPv4\\20\,B\\\tiny VTEP $\to$ VTEP};
+    \node[f, fill=vcLightBlue, minimum width=19mm, right=0pt of oi] (ou) {UDP 8\,B\\\tiny dst port 4789};
+    \node[f, fill=vcYellow, minimum width=15mm, right=0pt of ou] (vx) {VXLAN\\8\,B};
+    \node[f, fill=vcLightGreen, minimum width=19mm, right=0pt of vx] (ie) {inner Ethernet\\14\,B\\\tiny VM $\to$ VM};
+    \node[f, fill=vcLightGreen, minimum width=17mm, right=0pt of ie] (ii) {inner IP};
+    \node[f, fill=vcLightGreen, minimum width=17mm, right=0pt of ii] (pl) {payload};
+    \draw[decorate, decoration={brace, amplitude=4pt, mirror}, iritOrange] (oe.south west) -- (vx.south east) node[midway, below=2mm, font=\tiny, text=iritOrange] {added by the VTEP: \textbf{50 bytes}};
+    \draw[decorate, decoration={brace, amplitude=4pt, mirror}, vcGreen] (ie.south west) -- (pl.south east) node[midway, below=2mm, font=\tiny, text=vcGreen] {the original frame, unchanged};
+    % VXLAN header detail
+    \node[hdr, fill=vcYellow, minimum width=16mm] (h1) at (1.0,1.7) {flags (8)\\\tiny I = 1};
+    \node[hdr, fill=white, minimum width=30mm, right=0pt of h1] (h2) {reserved (24)};
+    \node[hdr, fill=vcYellow, minimum width=30mm, right=0pt of h2] (h3) {\textbf{VNI (24)}};
+    \node[hdr, fill=white, minimum width=16mm, right=0pt of h3] (h4) {reserved (8)};
+    \draw[vcMid, dashed] (vx.north west) -- (h1.south west);
+    \draw[vcMid, dashed] (vx.north east) -- (h4.south east);
+    \node[lbl, anchor=south] at ($(h2.north)!0.5!(h3.north)$) {VXLAN header (bits)};
+  \end{tikzpicture}
+  \medskip
+  \begin{itemize}
+    \item The UDP \alert{source port} is a hash of the inner headers: different flows take different equal-cost paths in the underlay (ECMP entropy).
+    \item The Linux kernel's VXLAN driver historically used port 8472, still the default of some tools (Flannel). Both ends must agree.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Encapsulation overhead and MTU}
+  \begin{columns}[c,onlytextwidth]
+    \begin{column}{0.55\textwidth}
+      \begin{itemize}
+        \item With IPv4 and no outer VLAN tag, VXLAN adds \alert{50 bytes}: 14 (outer Ethernet) + 20 (IP) + 8 (UDP) + 8 (VXLAN).
+        \item A VM sending full 1500-byte packets produces 1550-byte underlay packets. If the underlay MTU is 1500, they are dropped: VTEPs must not fragment them.
+        \item Two fixes:
+        \begin{itemize}
+          \item raise the underlay MTU (to 1550 or more, often jumbo frames of 9000);
+          \item lower the VM MTU to \alert{1450}. Kubernetes overlays do this.
+        \end{itemize}
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.42\textwidth}
+      \centering
+      \begin{tikzpicture}
+        \fill[vcLightGreen] (0,1.2) rectangle (3.75,1.7); \node[font=\tiny] at (1.875,1.45) {inner IP packet: 1500};
+        \node[font=\tiny, anchor=east] at (-0.1,1.45) {VM sends};
+        \fill[vcLightBlue] (0,0.4) rectangle (0.25,0.9); \fill[vcLightGreen] (0.25,0.4) rectangle (4.0,0.9);
+        \node[font=\tiny] at (2.0,0.65) {inner frame 1514 + 36};
+        \node[font=\tiny, anchor=east] at (-0.1,0.65) {underlay};
+        \draw[iritOrange, line width=1pt] (3.75,0.2) -- (3.75,1.9) node[above, font=\tiny, text=iritOrange] {MTU 1500};
+        \node[font=\tiny, text=iritOrange, align=center] at (2.0,-0.1) {outer IP packet = 1550 B $>$ 1500: dropped};
+      \end{tikzpicture}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{VXLAN, hop by hop}
+  \centering
+  \begin{tikzpicture}
+    \node[gbox, text width=18mm] (vm1) at (0,1.6) {VM 1\\10.0.0.1\\MAC :01};
+    \node[kbox, fill=vcYellow, text width=18mm] (t1) at (0,0) {VTEP 1\\192.168.1.10};
+    \node[pbox] (net) at (5.5,0) {L3 underlay};
+    \node[kbox, fill=vcYellow, text width=18mm] (t2) at (11,0) {VTEP 2\\192.168.7.20};
+    \node[gbox, text width=18mm] (vm2) at (11,1.6) {VM 2\\10.0.0.2\\MAC :02};
+    \draw[pkt] (vm1) -- node[left, font=\tiny, text=iritBlue] {\stepmark{1}} (t1);
+    \draw[pkt] (t1) -- node[above, font=\tiny, text=iritBlue] {\stepmark{2}} (net);
+    \draw[pkt] (net) -- node[above, font=\tiny, text=iritBlue] {\stepmark{3}} (t2);
+    \draw[pkt] (t2) -- node[right, font=\tiny, text=iritBlue] {\stepmark{4}} (vm2);
+    % packets
+    \node[font=\tiny, anchor=north, align=left] at (2.7,-0.5) {
+      \begin{tabular}{@{}l@{}}
+        \colorbox{vcLightBlue}{outer IP 192.168.1.10 $\to$ 192.168.7.20}\\
+        \colorbox{vcLightBlue}{UDP $\to$ 4789}\ \colorbox{vcYellow}{VNI 100}\\
+        \colorbox{vcLightGreen}{MAC :01 $\to$ :02 \quad IP 10.0.0.1 $\to$ 10.0.0.2}
+      \end{tabular}};
+    \node[font=\tiny, anchor=south, align=left] at (5.5,1.4) {
+      \begin{tabular}{@{}l@{}}
+        \colorbox{vcLightGreen}{MAC :01 $\to$ :02 \quad IP 10.0.0.1 $\to$ 10.0.0.2}
+      \end{tabular}};
+    \draw[vcMid, dashed, ->] (4.0,1.55) -- (vm1.east |- 1.55,1.55);
+    \draw[vcMid, dashed, ->] (7.0,1.55) -- (vm2.west |- 1.55,1.55);
+  \end{tikzpicture}
+  \par\medskip\scriptsize
+  \begin{tabular}{@{}L{0.48\textwidth}L{0.48\textwidth}@{}}
+    \stepmark{1} VM 1 sends an ordinary Ethernet frame to VM 2's MAC. &
+    \stepmark{3} The underlay routes on the \alert{outer} IP header only, like any UDP packet. \\
+    \stepmark{2} VTEP 1 finds ``MAC :02 is behind VTEP 2'', adds the VXLAN, UDP, IP and Ethernet headers. &
+    \stepmark{4} VTEP 2 checks the VNI, removes the outer headers, and delivers the original frame to VM 2. \\
+  \end{tabular}
+\end{frame}
+
+\begin{frame}[fragile]{VXLAN on Linux and Open vSwitch}
+  \begin{columns}[t,onlytextwidth]
+    \begin{column}{0.49\textwidth}
+      \textbf{Linux kernel VXLAN device}
+\begin{lstlisting}
+# a VTEP for VNI 100, towards one peer
+ip link add vxlan100 type vxlan id 100 \
+   remote 192.168.7.20 dstport 4789 dev eth0
+# make it a port of the VMs' bridge
+ip link set vxlan100 master br0
+ip link set vxlan100 up
+# where does each MAC live?
+bridge fdb show dev vxlan100
+\end{lstlisting}
+    \end{column}
+    \begin{column}{0.49\textwidth}
+      \textbf{Open vSwitch tunnel port}
+\begin{lstlisting}
+ovs-vsctl add-port ovsbr0 vx0 -- \
+  set interface vx0 type=vxlan \
+  options:remote_ip=192.168.7.20 \
+  options:key=100
+\end{lstlisting}
+      \small
+      In both cases the VTEP is just \alert{one more port of the bridge}: frames the bridge sends to it are encapsulated, frames that arrive are decapsulated and switched as usual.
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{How does a VTEP know where a MAC lives?}
+  To encapsulate, VTEP 1 needs the mapping \alert{(VNI, inner MAC) $\to$ remote VTEP IP}. Three ways to get it:
+  \medskip
+  \begin{enumerate}
+    \item \alert{Static configuration}: an operator (or a script) writes the remote VTEPs and MACs. Fine for two hosts, as in the lab.
+    \item \alert{Flood and learn}: unknown and broadcast frames are sent to all VTEPs of the VNI (IP multicast or one copy per VTEP); VTEPs learn from the source of received frames, like a bridge. The original RFC 7348 approach.
+    \item \alert{Control plane}: a protocol or a controller distributes the mappings in advance (BGP EVPN, an SDN controller, a Kubernetes network plugin). No flooding.
+  \end{enumerate}
+  \bigskip
+  \takeaway{Lecture 3 starts from here: overlays in depth, then Kubernetes, which uses exactly this machinery.}
+\end{frame}
+
+\begin{frame}{Exercise 4: VM $\leftrightarrow$ VM in a data centre}
+  We want two virtual machines hosted by different physical machines to communicate: VM~1 on PM~1 must be able to \cmd{ping} VM~2 on PM~2. The PMs are connected through an \alert{L3 switch}, and all components support VXLAN.
+  \medskip
+  \begin{enumerate}
+    \item Draw a diagram showing the networking components.
+    \item Explain the configuration needed to allow this communication.
+    \item Explain the data plane: the trajectory of the ping packets.
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}{Solution 4}
+  \begin{columns}[c,onlytextwidth]
+    \begin{column}{0.47\textwidth}
+      \centering
+      \begin{tikzpicture}
+        \foreach \x/\n/\a/\u in {-1.65/1/11/192.168.1.10, 1.65/2/12/192.168.7.20} {
+          \node[solidregion, minimum width=30mm, minimum height=34mm] (pm\n) at (\x,0.25) {};
+          \node[rlbl, anchor=north west] at (pm\n.north west) {PM \n};
+          \node[gbox, font=\tiny] (e\n) at (\x,1.3) {VM \n: 10.0.0.\a};
+          \node[kbox, fill=vcYellow, font=\tiny, minimum width=24mm] (b\n) at (\x,0.5) {br0: tap0 + vxlan100};
+          \node[pbox, font=\tiny] (n\n) at (\x,-0.6) {eth0 \u};
+          \draw[link] (e\n) -- (b\n); \draw[link] (b\n) -- (n\n);
+        }
+        \node[pbox, fill=vcYellow] (sw) at (0,-1.85) {L3 switch};
+        \draw[link] (n1) |- (sw); \draw[link] (n2) |- (sw);
+      \end{tikzpicture}
+    \end{column}
+    \begin{column}{0.5\textwidth}
+      \small
+      \textbf{Configuration}
+      \begin{itemize}
+        \item Underlay: PMs in different subnets, routed by the L3 switch.
+        \item Each PM: \cmd{br0} with \cmd{tap0} and a VXLAN port (same VNI, remote = other PM).
+        \item VMs in 10.0.0.0/24, MTU 1450.
+      \end{itemize}
+      \textbf{Data plane}
+      \begin{itemize}
+        \item ARP request: flooded to the VXLAN port, encapsulated to PM~2, flooded to VM~2, which replies. Both bridges learn.
+        \item Echo request and reply: encapsulated, routed on the outer header, decapsulated on arrival.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}

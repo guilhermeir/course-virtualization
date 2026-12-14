@@ -1,0 +1,189 @@
+%% ================================================================
+\sectionFrame[Network stack]{The Linux network stack}{Sending, receiving and filtering packets}
+%% ================================================================
+
+\begin{frame}{The path of a packet through the kernel}
+  \centering
+  \begin{tikzpicture}[node distance=1.1mm, every node/.style={font=\scriptsize}]
+    \tikzset{s/.style={kbox, text width=45mm, minimum height=4.6mm, inner sep=1pt}}
+    % send path
+    \node[rlbl] (ts) {Sending};
+    \node[ubox, text width=45mm, minimum height=4.6mm, inner sep=1pt, below=1.5mm of ts] (t0) {Application: \cmd{send()}};
+    \node[s, below=of t0] (t1) {Socket: data copied into an \cmd{sk\_buff}};
+    \node[s, below=of t1] (t2) {TCP / UDP: ports, segmentation};
+    \node[s, below=of t2] (t3) {IP: \alert{routing} (\cmd{ip route})};
+    \node[s, below=of t3] (t4) {Neighbour: \alert{ARP} (\cmd{ip neigh})};
+    \node[s, below=of t4] (t5) {Queueing discipline (\cmd{tc})};
+    \node[s, below=of t5] (t6) {Driver: frame placed in the TX ring};
+    \node[pbox, text width=45mm, minimum height=4.6mm, inner sep=1pt, below=of t6] (t7) {NIC: DMA from memory, sent};
+    \foreach \a/\b in {t0/t1,t1/t2,t2/t3,t3/t4,t4/t5,t5/t6,t6/t7} \draw[arr] (\a) -- (\b);
+    % receive path
+    \node[rlbl, right=44mm of ts] (rs) {Receiving};
+    \node[ubox, text width=45mm, minimum height=4.6mm, inner sep=1pt, below=1.5mm of rs] (r0) {Application: \cmd{recv()}};
+    \node[s, below=of r0] (r1) {Socket: queued for the application};
+    \node[s, below=of r1] (r2) {TCP / UDP: find the socket};
+    \node[s, below=of r2] (r3) {IP: \alert{local delivery or forward?}};
+    \node[s, below=of r3] (r4) {Core: \cmd{netif\_receive\_skb} (bridge?)};
+    \node[s, below=of r4] (r5) {Driver: NAPI poll, builds \cmd{sk\_buff}};
+    \node[s, below=of r5] (r6) {Interrupt: ``packets are ready''};
+    \node[pbox, text width=45mm, minimum height=4.6mm, inner sep=1pt, below=of r6] (r7) {NIC: DMA into the RX ring};
+    \foreach \a/\b in {r7/r6,r6/r5,r5/r4,r4/r3,r3/r2,r2/r1,r1/r0} \draw[arr] (\a) -- (\b);
+    \draw[decorate, decoration={brace, amplitude=3pt}, vcMid] ($(t0.north east)+(1mm,0)$) -- ($(t0.south east)+(1mm,0)$) node[midway, right=1mm, lbl] {user space};
+    \draw[decorate, decoration={brace, amplitude=3pt}, vcMid] ($(t1.north east)+(1mm,0)$) -- ($(t6.south east)+(1mm,0)$) node[midway, right=1mm, lbl, align=left] {kernel\\space};
+  \end{tikzpicture}
+  \par\medskip\scriptsize The kernel represents each packet as an \cmd{sk\_buff}, passed between layers without copying the data.
+\end{frame}
+
+\begin{frame}{The NIC and its rings of descriptors}
+  \begin{columns}[c,onlytextwidth]
+    \begin{column}{0.5\textwidth}
+      \begin{itemize}
+        \item NIC and driver share memory organised as \alert{rings}: one for receiving (RX), one for sending (TX).
+        \item Each slot is a \alert{descriptor}: address and length of a buffer, plus status flags.
+        \item RX: the driver posts \alert{empty buffers}; the NIC fills them by DMA, marks them done and raises an interrupt.
+        \item Two indices chase each other around the ring: producer and consumer.
+      \end{itemize}
+      \small\alert{Keep this picture in mind:} a virtual NIC (virtio) uses the same idea.
+    \end{column}
+    \begin{column}{0.47\textwidth}
+      \centering
+      \begin{tikzpicture}
+        \foreach \i in {0,...,11} {
+          \pgfmathsetmacro{\a}{90-\i*30}
+          \pgfmathsetmacro{\b}{90-(\i+1)*30}
+          \ifnum\i<5
+            \fill[vcLightOrange, draw=iritBlue] (\a:1.0) arc (\a:\b:1.0) -- (\b:1.7) arc (\b:\a:1.7) -- cycle;
+          \else
+            \fill[white, draw=iritBlue] (\a:1.0) arc (\a:\b:1.0) -- (\b:1.7) arc (\b:\a:1.7) -- cycle;
+          \fi
+        }
+        \draw[arr, line width=1pt] (90:2.25) -- (90:1.75);
+        \node[above, align=center, font=\tiny] at (90:2.25) {\textbf{consumer index}\\driver reads the next frame here};
+        \draw[arr, line width=1pt] (-60:2.3) -- (-60:1.75);
+        \node[below right, align=center, font=\tiny] at (-60:2.25) {\textbf{producer index}\\NIC writes the next frame here};
+        \node[align=center, font=\tiny] at (0,0) {RX ring\\12 descriptors};
+        \node[font=\tiny, align=left, anchor=west] at (2.0,1.0) {\tikz\fill[vcLightOrange, draw=iritBlue] (0,0) rectangle (2mm,2mm); frame received,\\\phantom{xx}not yet processed};
+        \node[font=\tiny, align=left, anchor=west] at (2.0,0.4) {\tikz\fill[white, draw=iritBlue] (0,0) rectangle (2mm,2mm); empty buffer,\\\phantom{xx}ready for the NIC};
+      \end{tikzpicture}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Netfilter: hooks in the packet path}
+  \centering
+  \begin{tikzpicture}
+    \tikzset{hook/.style={box, fill=iritOrange, text=white, font=\scriptsize\bfseries, minimum width=18mm, minimum height=6mm},
+             dec/.style={diamond, aspect=2.2, draw=iritBlue, fill=vcLightBlue, inner sep=0.5pt, font=\tiny, align=center}}
+    \node[pbox] (in) at (0,0) {packet in};
+    \node[hook] (pre) at (2.2,0) {PREROUTING};
+    \node[dec] (rd1) at (4.4,0) {routing\\decision};
+    \node[hook] (fwd) at (7.2,0) {FORWARD};
+    \node[hook] (post) at (10.6,0) {POSTROUTING};
+    \node[pbox] (out) at (12.9,0) {packet out};
+    \node[hook] (inp) at (4.4,1.6) {INPUT};
+    \node[ubox, minimum width=20mm, minimum height=6mm] (proc) at (6.8,1.6) {local process};
+    \node[dec] (rd2) at (8.9,1.6) {routing\\decision};
+    \node[hook] (outp) at (10.6,1.6) {OUTPUT};
+    \draw[arr] (in) -- (pre); \draw[arr] (pre) -- (rd1); \draw[arr] (rd1) -- (fwd);
+    \draw[arr] (fwd) -- (post); \draw[arr] (post) -- (out);
+    \draw[arr] (rd1) -- node[left, lbl] {for this host} (inp);
+    \draw[arr] (inp) -- (proc); \draw[arr] (proc) -- (rd2); \draw[arr] (rd2) -- (outp);
+    \draw[arr] (outp) -- (post);
+    \node[lbl, below=1mm of fwd] {for another host};
+  \end{tikzpicture}
+  \vfill
+  \begin{itemize}
+    \item \alert{Netfilter} is the kernel framework that lets code inspect, change or drop packets at five \alert{hooks}.
+    \item \cmd{iptables} and \cmd{nftables} are the user-space tools that install \alert{rules} at these hooks.
+    \item Forwarding between interfaces happens only if \cmd{net.ipv4.ip\_forward=1}.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{iptables: tables, chains, rules}
+  \begin{columns}[t,onlytextwidth]
+    \begin{column}{0.5\textwidth}
+      \begin{itemize}
+        \item A \alert{rule} = match conditions + a \alert{target} (\cmd{ACCEPT}, \cmd{DROP}, \cmd{DNAT}, \dots).
+        \item Rules are grouped in \alert{chains}; built-in chains are attached to the hooks.
+        \item Chains are grouped in \alert{tables} by purpose.
+        \item Rules are evaluated in order; the first matching terminal target wins, otherwise the chain's \alert{policy} applies.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.47\textwidth}
+      \scriptsize
+      \begin{tabular}{@{}l*{5}{>{\centering\arraybackslash}p{7mm}}@{}}
+        \toprule
+        & \rotatebox{90}{PREROUTING} & \rotatebox{90}{INPUT} & \rotatebox{90}{FORWARD} & \rotatebox{90}{OUTPUT} & \rotatebox{90}{POSTROUTING} \\
+        \midrule
+        \cmd{raw}    & x &   &   & x &   \\
+        \cmd{mangle} & x & x & x & x & x \\
+        \cmd{nat}    & x & x &   & x & x \\
+        \cmd{filter} &   & x & x & x &   \\
+        \bottomrule
+      \end{tabular}
+      \medskip
+
+      \cmd{nat}: DNAT in PREROUTING/OUTPUT, SNAT in POSTROUTING/INPUT.\\
+      \cmd{filter}: the firewall.\\
+      \cmd{raw}: before connection tracking.
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Connection tracking and NAT}
+  \centering
+  \begin{tikzpicture}[node distance=5mm]
+    \node[gbox, text width=22mm] (c) {container\\10.10.0.2};
+    \node[kbox, text width=34mm, minimum height=14mm, right=16mm of c] (h) {\textbf{host}\\eth0: 192.168.1.10\\POSTROUTING: \cmd{MASQUERADE}};
+    \node[pbox, text width=22mm, right=16mm of h] (s) {server\\203.0.113.5};
+    \draw[pkt] ([yshift=2mm]c.east) -- node[above, font=\tiny, text=iritBlue] {src 10.10.0.2} ([yshift=2mm]h.west);
+    \draw[pkt] ([yshift=2mm]h.east) -- node[above, font=\tiny, text=iritBlue] {src 192.168.1.10} ([yshift=2mm]s.west);
+    \draw[pkt, vcGreen] ([yshift=-2mm]s.west) -- node[below, font=\tiny, text=iritBlue] {dst 192.168.1.10} ([yshift=-2mm]h.east);
+    \draw[pkt, vcGreen] ([yshift=-2mm]h.west) -- node[below, font=\tiny, text=iritBlue] {dst 10.10.0.2} ([yshift=-2mm]c.west -| c.east);
+  \end{tikzpicture}
+  \medskip
+  \begin{itemize}
+    \item \alert{conntrack} records every flow (addresses, ports, state). Only the first packet of a flow goes through the \cmd{nat} table; the rest reuse the recorded translation.
+    \item \alert{SNAT / MASQUERADE} rewrites the source on the way out (private addresses reach the Internet); replies are translated back automatically.
+    \item \alert{DNAT} rewrites the destination on the way in (port forwarding, load balancing). Kubernetes Services rely on it (Lecture 3).
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{iptables in practice}
+\begin{lstlisting}[basicstyle=\ttfamily\footnotesize]
+# let the host route between interfaces
+sudo sysctl -w net.ipv4.ip_forward=1
+
+# hide the 10.10.0.0/24 network behind the host's address
+sudo iptables -t nat -A POSTROUTING -s 10.10.0.0/24 -o eth0 -j MASQUERADE
+
+# expose port 8080 of the host as port 80 of 10.10.0.2
+sudo iptables -t nat -A PREROUTING -p tcp --dport 8080 \
+     -j DNAT --to-destination 10.10.0.2:80
+
+# drop ICMP forwarded through the host
+sudo iptables -A FORWARD -p icmp -j DROP
+
+# list rules with packet counters, and the tracked connections
+sudo iptables -t nat -L -n -v
+sudo conntrack -L
+\end{lstlisting}
+\end{frame}
+
+\begin{frame}{The netfilter family}
+  \begin{tabular}{@{}L{0.22\textwidth}L{0.2\textwidth}L{0.5\textwidth}@{}}
+    \toprule
+    \textbf{Tool} & \textbf{Layer} & \textbf{Sees} \\
+    \midrule
+    \cmd{iptables} / \cmd{ip6tables} & 3 (IPv4 / IPv6) & routed packets \\
+    \cmd{arptables} & ARP & ARP messages \\
+    \cmd{ebtables} & 2 (Ethernet) & frames crossing a Linux bridge \\
+    \cmd{nftables} (\cmd{nft}) & all of the above & one framework and one syntax that replaces the four tools \\
+    \bottomrule
+  \end{tabular}
+  \bigskip
+  \begin{itemize}
+    \item On most current distributions, the \cmd{iptables} command is a front end that writes nftables rules (\cmd{iptables-nft}).
+    \item Bridged frames normally bypass iptables. The \cmd{br\_netfilter} module makes them visible to iptables: Kubernetes needs this for traffic between pods on the same bridge.
+  \end{itemize}
+\end{frame}
