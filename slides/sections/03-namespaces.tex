@@ -2,13 +2,43 @@
 \sectionFrame[Namespaces]{Namespaces and virtual links}{Isolating and connecting with veth and bridges}
 %% ================================================================
 
+\begin{frame}{What is a process?}
+  \begin{columns}[c,onlytextwidth]
+    \begin{column}{0.47\textwidth}
+      \small
+      \begin{itemize}
+        \item A \alert{program} is a file on disk (\cmd{/usr/bin/ping}); a \alert{process} is a program being executed. Running \cmd{ping} twice gives two processes.
+        \item For each process, the kernel keeps a record: \alert{PID}, parent, memory, user, open files and sockets.
+        \item The record also sets \alert{which view of the system} it gets: interfaces, routes, host name, other processes\dots
+        \item See them with \cmd{ps -ef} and \cmd{/proc/<pid>/}.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.5\textwidth}
+      \centering
+      \begin{tikzpicture}[node distance=1.2mm]
+        \tikzset{f/.style={box, text width=52mm, align=left, inner sep=2.5pt}}
+        \node[rlbl, inner sep=1pt] (t) {The kernel's record for process \cmd{ping}, PID 4242};
+        \node[f, below=1.5mm of t] (m) {\textbf{Memory}: its own virtual address space (code, data, stack)};
+        \node[f, below=of m] (u) {\textbf{Identity}: user 1000; parent: PID 4100};
+        \node[f, below=of u] (fd) {\textbf{Open files}: 0, 1, 2 = terminal; 3 = a socket};
+        \node[f, fill=vcLightOrange, below=of fd] (ns) {\textbf{Namespaces}: one per kind\\\cmd{net:[4026531840]} \cmd{pid:[4026531836]} \dots};
+        \begin{scope}[on background layer]
+          \node[solidregion, fit=(t)(m)(u)(fd)(ns), fill=vcLightBlue!40] (proc) {};
+        \end{scope}
+      \end{tikzpicture}
+    \end{column}
+  \end{columns}
+  \vfill
+  \takeaway{The kernel decides what each process can see. A \alert{namespace} changes that view, without starting a new kernel.}
+\end{frame}
+
 \begin{frame}{Namespaces: one kernel, several views}
   \begin{columns}[c,onlytextwidth]
     \begin{column}{0.4\textwidth}
       \begin{itemize}
         \item A \alert{namespace} gives a group of processes its own private view of one kind of resource.
         \item All processes still share \alert{one kernel}.
-        \item Linux has eight kinds of namespaces. Containers combine all of them.
+        \item Linux has eight kinds of namespaces.
         \item Each process belongs to one namespace of each kind: see \cmd{ls -l /proc/\$\$/ns}.
       \end{itemize}
     \end{column}

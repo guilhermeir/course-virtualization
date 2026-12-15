@@ -2,7 +2,7 @@
   \footnotesize
   \begin{columns}[T,onlytextwidth]
     \begin{column}{0.485\textwidth}
-      \begin{block}{Lectures 1--2 \hfill 4\,h}
+      \begin{block}{Lectures 1--2}
         \begin{itemize}\setlength{\itemsep}{0pt}
           \item Linux networking and netfilter
           \item Namespaces, veth pairs, bridges
@@ -12,7 +12,7 @@
           \item A first look at VXLAN
         \end{itemize}
       \end{block}
-      \begin{block}{Lecture 3 \hfill 2\,h}
+      \begin{block}{Lecture 3}
         \begin{itemize}\setlength{\itemsep}{0pt}
           \item Overlay networks in depth
           \item The Kubernetes networking model
@@ -21,7 +21,7 @@
       \end{block}
     \end{column}
     \begin{column}{0.485\textwidth}
-      \begin{block}{Labs 1--2 \hfill 4\,h}
+      \begin{block}{Labs 1--2}
         \begin{itemize}\setlength{\itemsep}{0pt}
           \item A QEMU/KVM VM on tap and a bridge
           \item Emulated NIC vs.\ virtio vs.\ vhost-net
@@ -29,7 +29,7 @@
           \item Two hosts joined by VXLAN
         \end{itemize}
       \end{block}
-      \begin{block}{Labs 3--4 \hfill 4\,h}
+      \begin{block}{Labs 3--4}
         \begin{itemize}\setlength{\itemsep}{0pt}
           \item A two-node Kubernetes cluster
           \item A pod's packet: veth, bridge, VXLAN
@@ -40,7 +40,10 @@
   \end{columns}
 \end{frame}
 
-\begin{frame}{The thread of the course: a packet's journey}
+\begin{frame}{Course Organization}
+  We follow a packet's journey:
+  \bigskip
+
   \centering
   \begin{tikzpicture}[node distance=4mm]
     \node[ubox, minimum width=23mm, minimum height=9mm] (p) {Process\\on a host};
@@ -55,9 +58,6 @@
     \node[below=2mm of h, text width=24mm, align=center] {+ virtual switch, VXLAN tunnel over the network};
     \node[below=2mm of k, text width=24mm, align=center] {+ CNI plugin and Services, set up automatically};
   \end{tikzpicture}
-  \vfill
-  \takeaway{Each step adds a few components to the path of the previous one.
-  By the end, you should be able to name every hop a packet takes between two pods.}
 \end{frame}
 
 \begin{frame}{What you should be able to do after the lectures}

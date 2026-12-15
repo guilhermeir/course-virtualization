@@ -8,42 +8,41 @@
     \tikzset{s/.style={kbox, text width=45mm, minimum height=4.6mm, inner sep=1pt}}
     % send path
     \node[rlbl] (ts) {Sending};
-    \node[ubox, text width=45mm, minimum height=4.6mm, inner sep=1pt, below=1.5mm of ts] (t0) {Application: \cmd{send()}};
-    \node[s, below=of t0] (t1) {Socket: data copied into an \cmd{sk\_buff}};
-    \node[s, below=of t1] (t2) {TCP / UDP: ports, segmentation};
-    \node[s, below=of t2] (t3) {IP: \alert{routing} (\cmd{ip route})};
-    \node[s, below=of t3] (t4) {Neighbour: \alert{ARP} (\cmd{ip neigh})};
-    \node[s, below=of t4] (t5) {Queueing discipline (\cmd{tc})};
-    \node[s, below=of t5] (t6) {Driver: frame placed in the TX ring};
-    \node[pbox, text width=45mm, minimum height=4.6mm, inner sep=1pt, below=of t6] (t7) {NIC: DMA from memory, sent};
-    \foreach \a/\b in {t0/t1,t1/t2,t2/t3,t3/t4,t4/t5,t5/t6,t6/t7} \draw[arr] (\a) -- (\b);
+    \node[ubox, visible on=<1->, text width=45mm, minimum height=4.6mm, inner sep=1pt, below=1.5mm of ts] (t0) {Application: \cmd{send()}};
+    \node[s, visible on=<2->, below=of t0] (t1) {Socket: data copied into an \cmd{sk\_buff}};
+    \node[s, visible on=<3->, below=of t1] (t2) {TCP / UDP: ports, segmentation};
+    \node[s, visible on=<4->, below=of t2] (t3) {IP: \alert{routing} (\cmd{ip route})};
+    \node[s, visible on=<5->, below=of t3] (t4) {Neighbour: \alert{ARP} (\cmd{ip neigh})};
+    \node[s, visible on=<6->, below=of t4] (t5) {Queueing discipline (\cmd{tc})};
+    \node[s, visible on=<7->, below=of t5] (t6) {Driver: frame placed in the TX ring};
+    \node[pbox, visible on=<8->, text width=45mm, minimum height=4.6mm, inner sep=1pt, below=of t6] (t7) {NIC: DMA from memory, sent};
+    \foreach \a/\b/\n in {t0/t1/2,t1/t2/3,t2/t3/4,t3/t4/5,t4/t5/6,t5/t6/7,t6/t7/8} \draw[arr, visible on=<\n->] (\a) -- (\b);
     % receive path
-    \node[rlbl, right=44mm of ts] (rs) {Receiving};
-    \node[ubox, text width=45mm, minimum height=4.6mm, inner sep=1pt, below=1.5mm of rs] (r0) {Application: \cmd{recv()}};
-    \node[s, below=of r0] (r1) {Socket: queued for the application};
-    \node[s, below=of r1] (r2) {TCP / UDP: find the socket};
-    \node[s, below=of r2] (r3) {IP: \alert{local delivery or forward?}};
-    \node[s, below=of r3] (r4) {Core: \cmd{netif\_receive\_skb} (bridge?)};
-    \node[s, below=of r4] (r5) {Driver: NAPI poll, builds \cmd{sk\_buff}};
-    \node[s, below=of r5] (r6) {Interrupt: ``packets are ready''};
-    \node[pbox, text width=45mm, minimum height=4.6mm, inner sep=1pt, below=of r6] (r7) {NIC: DMA into the RX ring};
-    \foreach \a/\b in {r7/r6,r6/r5,r5/r4,r4/r3,r3/r2,r2/r1,r1/r0} \draw[arr] (\a) -- (\b);
+    \node[rlbl, right=44mm of ts, visible on=<9->] (rs) {Receiving};
+    \node[ubox, visible on=<16->, text width=45mm, minimum height=4.6mm, inner sep=1pt, below=1.5mm of rs] (r0) {Application: \cmd{recv()}};
+    \node[s, visible on=<15->, below=of r0] (r1) {Socket: queued for the application};
+    \node[s, visible on=<14->, below=of r1] (r2) {TCP / UDP: find the socket};
+    \node[s, visible on=<13->, below=of r2] (r3) {IP: \alert{local delivery or forward?}};
+    \node[s, visible on=<12->, below=of r3] (r4) {Core: \cmd{netif\_receive\_skb} (bridge?)};
+    \node[s, visible on=<11->, below=of r4] (r5) {Driver: NAPI poll, builds \cmd{sk\_buff}};
+    \node[s, visible on=<10->, below=of r5] (r6) {Interrupt: ``packets are ready''};
+    \node[pbox, visible on=<9->, text width=45mm, minimum height=4.6mm, inner sep=1pt, below=of r6] (r7) {NIC: DMA into the RX ring};
+    \foreach \a/\b/\n in {r7/r6/10,r6/r5/11,r5/r4/12,r4/r3/13,r3/r2/14,r2/r1/15,r1/r0/16} \draw[arr, visible on=<\n->] (\a) -- (\b);
     \draw[decorate, decoration={brace, amplitude=3pt}, vcMid] ($(t0.north east)+(1mm,0)$) -- ($(t0.south east)+(1mm,0)$) node[midway, right=1mm, lbl] {user space};
-    \draw[decorate, decoration={brace, amplitude=3pt}, vcMid] ($(t1.north east)+(1mm,0)$) -- ($(t6.south east)+(1mm,0)$) node[midway, right=1mm, lbl, align=left] {kernel\\space};
+    \draw[decorate, decoration={brace, amplitude=3pt}, vcMid, visible on=<2->] ($(t1.north east)+(1mm,0)$) -- ($(t6.south east)+(1mm,0)$) node[midway, right=1mm, lbl, align=left] {kernel\\space};
   \end{tikzpicture}
-  \par\medskip\scriptsize The kernel represents each packet as an \cmd{sk\_buff}, passed between layers without copying the data.
+  \par\medskip\scriptsize\uncover<16->{The kernel represents each packet as an \cmd{sk\_buff}, passed between layers without copying the data.}
 \end{frame}
 
 \begin{frame}{The NIC and its rings of descriptors}
   \begin{columns}[c,onlytextwidth]
     \begin{column}{0.5\textwidth}
-      \begin{itemize}
+      \begin{itemize}[<+->]
         \item NIC and driver share memory organised as \alert{rings}: one for receiving (RX), one for sending (TX).
         \item Each slot is a \alert{descriptor}: address and length of a buffer, plus status flags.
         \item RX: the driver posts \alert{empty buffers}; the NIC fills them by DMA, marks them done and raises an interrupt.
         \item Two indices chase each other around the ring: producer and consumer.
       \end{itemize}
-      \small\alert{Keep this picture in mind:} a virtual NIC (virtio) uses the same idea.
     \end{column}
     \begin{column}{0.47\textwidth}
       \centering
